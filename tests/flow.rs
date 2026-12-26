@@ -1,0 +1,91 @@
+//! Web Reader's local flow: opening a page, its links list, and the
+//! Downloads list. Job tests live in tests/jobs.rs, alone in their binary.
+
+use cpz_web_reader::app::WebReader;
+use gh0st_app::testing::Driver;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+fn home(name: &str) -> PathBuf {
+    let h = std::env::temp_dir().join(format!("cpz-web-reader-flow-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&h);
+    fs::create_dir_all(&h).unwrap();
+    h
+}
+
+fn write_page(home: &Path) -> PathBuf {
+    let p = home.join("page.html");
+    fs::write(
+        &p,
+        r#"<!doctype html><html><head><title>Test Page</title></head>
+        <body><nav>Menu</nav><article>
+        <h1>Test Page</h1>
+        <p>Hello <strong>reader</strong>. <a href="https://example.com/report.pdf">Download report</a></p>
+        <p><a href="https://example.com/next.html">Next</a></p>
+        </article></body></html>"#,
+    )
+    .unwrap();
+    p
+}
+
+#[test]
+fn opens_a_local_page_and_shows_its_links() {
+    let h = home("page");
+    let path = write_page(&h);
+    let mut d = Driver::new(WebReader::with_home(h.clone()));
+    d.open(&[path.as_path()]);
+    d.frame();
+    assert_eq!(d.title(), "Test Page");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+
+    d.keys("x");
+    d.keys("f");
+
+    d.keys("l");
+    d.frame();
+    assert_eq!(d.title(), "Links");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    d.keys("esc");
+    assert_eq!(d.title(), "Test Page");
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn downloads_list_files_newest_first_and_can_reload() {
+    let h = home("list");
+    let dl = h.join("Downloads");
+    fs::create_dir_all(&dl).unwrap();
+    let old = dl.join("old.txt");
+    let new = dl.join("new.pdf");
+    fs::write(&old, b"old").unwrap();
+    fs::write(&new, b"new file").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&old)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(100))
+        .unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()));
+    d.keys("6");
+    d.frame();
+    assert_eq!(d.title(), "Downloads");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    d.keys("enter");
+    let opened = d.opened_requests();
+    assert_eq!(opened[0].1, new);
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn address_dialog_refuses_a_bad_address_and_keeps_typing() {
+    let h = home("address");
+    let mut d = Driver::new(WebReader::with_home(h.clone()));
+    d.frame();
+    d.keys("enter");
+    d.keys("type ftp://example.com");
+    d.keys("enter");
+    assert!(d.frame_due(), "the dialog stays open with its error");
+    assert!(!d.toast().is_some());
+    let _ = fs::remove_dir_all(&h);
+}

@@ -1,0 +1,1721 @@
+//! Web Reader's one page: address, article, links and downloads.
+
+use crate::forms::{Form, Kind as FieldKind, Method, extract_forms};
+use crate::html::{html_to_markdown, readable_markdown};
+use crate::layout::{self, Layout};
+use crate::markdown::{Doc, parse_markdown};
+use crate::url::{download_name, host, is_file_link, normalize_input};
+use gh0st_app::codes;
+use gh0st_app::gfx::Rect;
+use gh0st_app::gfx::theme::Theme;
+use gh0st_app::prelude::*;
+use std::cell::{Cell, RefCell};
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const APP_ICON: &str = "globe";
+const KEY_ADDRESS: &str = "cpz-web-reader.address";
+const ASK_ADDRESS: u32 = 1;
+const ASK_FIELD: u32 = 2;
+
+const CMD_ADDRESS: u32 = 10;
+const CMD_DOWNLOADS: u32 = 11;
+const CMD_LINKS: u32 = 12;
+const CMD_ARTICLE: u32 = 13;
+const CMD_RELOAD: u32 = 14;
+const CMD_BACK: u32 = 15;
+const CMD_FORWARD: u32 = 16;
+const CMD_HOME: u32 = 17;
+const CMD_FORMS: u32 = 18;
+const CMD_SUBMIT: u32 = 19;
+const CMD_OPTION: u32 = 30;
+const CMD_SCROLL_UP: u32 = 20;
+const CMD_SCROLL_DOWN: u32 = 21;
+const CMD_PAGE_UP: u32 = 22;
+const CMD_PAGE_DOWN: u32 = 23;
+const CMD_TOP: u32 = 24;
+const CMD_BOTTOM: u32 = 25;
+
+/// A page bigger than this is not read as text.
+pub const MAX_PAGE_BYTES: usize = 3 * 1024 * 1024;
+const MAX_PAGE_SIZE: &str = "3145728";
+/// A single download stops past this.
+const MAX_DOWNLOAD: &str = "268435456";
+const CURL_MAX_TIME: &str = "25";
+const CURL_DOWNLOAD_TIME: &str = "300";
+const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const SCROLL_LINES: i32 = 1;
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Debug)]
+enum View {
+    Start,
+    Loading,
+    Article,
+    Links,
+    Forms,
+    Form(usize),
+    Downloads,
+    Error(String),
+}
+
+struct Article {
+    url: Option<String>,
+    title: String,
+    host: String,
+    doc: Doc,
+    forms: Vec<Form>,
+}
+
+struct NavJob {
+    id: Job,
+    url: String,
+    temp: PathBuf,
+    lines: Vec<String>,
+    push_old: bool,
+    reload: bool,
+}
+
+struct DownloadJob {
+    id: Job,
+    url: String,
+    name: String,
+    temp: PathBuf,
+    lines: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+struct DownloadItem {
+    name: String,
+    path: PathBuf,
+    size: String,
+    icon: &'static str,
+    modified: u64,
+}
+
+pub struct WebReader {
+    home: PathBuf,
+    curl: String,
+    view: View,
+    article: Option<Article>,
+    history: Vec<Article>,
+    forward: Vec<Article>,
+    address: String,
+    scroll: Cell<usize>,
+    visible_h: Cell<i32>,
+    layout: RefCell<Option<(i32, Layout)>>,
+    theme: Theme,
+    width: i32,
+    nav_job: Option<NavJob>,
+    dl_job: Option<DownloadJob>,
+    downloads: Vec<DownloadItem>,
+    dl_list: List,
+    link_list: List,
+    forms_list: List,
+    field_list: List,
+    editing: Option<(usize, usize)>,
+    choosing: Option<(usize, usize)>,
+}
+
+impl WebReader {
+    pub fn new() -> WebReader {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/"));
+        WebReader::with_home(home)
+    }
+
+    pub fn with_home(home: PathBuf) -> WebReader {
+        WebReader {
+            home,
+            curl: "curl".to_string(),
+            view: View::Start,
+            article: None,
+            history: Vec::new(),
+            forward: Vec::new(),
+            address: String::new(),
+            scroll: Cell::new(0),
+            visible_h: Cell::new(120),
+            layout: RefCell::new(None),
+            theme: Theme::default(),
+            width: content_width(&Theme::default()),
+            nav_job: None,
+            dl_job: None,
+            downloads: Vec::new(),
+            dl_list: List::stopping(),
+            link_list: List::stopping(),
+            forms_list: List::stopping(),
+            field_list: List::stopping(),
+            editing: None,
+            choosing: None,
+        }
+    }
+
+    /// A curl program to run instead of the system one, for tests and mockups.
+    pub fn with_curl(mut self, curl: impl Into<String>) -> WebReader {
+        self.curl = curl.into();
+        self
+    }
+
+    fn downloads_dir(&self) -> PathBuf {
+        self.home.join("Downloads")
+    }
+
+    fn work_dir(&self) -> PathBuf {
+        self.home.join(".cache/cpz-web-reader")
+    }
+
+    fn temp_path(&self, tag: &str) -> PathBuf {
+        let n = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        self.work_dir()
+            .join(format!("{tag}-{}-{n}.part", std::process::id()))
+    }
+
+    fn save_address(&self, cx: &mut Cx) {
+        cx.settings().set_str(KEY_ADDRESS, &self.address);
+    }
+
+    fn ensure_layout(&self) {
+        let stale = self
+            .layout
+            .borrow()
+            .as_ref()
+            .is_none_or(|(w, _)| *w != self.width);
+        if !stale {
+            return;
+        }
+        let mut cache = self.layout.borrow_mut();
+        if let Some(a) = &self.article {
+            *cache = Some((self.width, layout::layout(&a.doc, &self.theme, self.width)));
+        } else {
+            *cache = None;
+        }
+    }
+
+    fn max_first(&self) -> usize {
+        self.ensure_layout();
+        let cache = self.layout.borrow();
+        if let Some((_, lay)) = &*cache {
+            layout::clamp_first(&lay.lines, self.visible_h.get(), usize::MAX)
+        } else {
+            0
+        }
+    }
+
+    fn scroll_by(&self, delta: isize) {
+        let max = self.max_first();
+        let cur = self.scroll.get();
+        let next = if delta < 0 {
+            cur.saturating_sub(delta.unsigned_abs())
+        } else {
+            cur.saturating_add(delta as usize)
+        };
+        self.scroll.set(next.min(max));
+    }
+
+    fn page_lines(&self) -> usize {
+        (self.visible_h.get() / self.theme.m.text_h.max(1)).max(1) as usize
+    }
+
+    fn reload_downloads(&mut self) {
+        let dir = self.downloads_dir();
+        let mut items = Vec::new();
+        if let Ok(rd) = fs::read_dir(&dir) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') {
+                    continue;
+                }
+                let path = e.path();
+                let Ok(meta) = e.metadata() else { continue };
+                if !meta.is_file() {
+                    continue;
+                }
+                let modified = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                items.push(DownloadItem {
+                    icon: icon_for(&name),
+                    size: format_size(meta.len()),
+                    name,
+                    path,
+                    modified,
+                });
+            }
+        }
+        items.sort_by(|a, b| {
+            b.modified
+                .cmp(&a.modified)
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        self.downloads = items;
+        self.dl_list.set_len(self.downloads.len());
+    }
+
+    fn article_links(&self) -> usize {
+        self.article.as_ref().map_or(0, |a| a.doc.links.len())
+    }
+
+    fn article_forms(&self) -> usize {
+        self.article.as_ref().map_or(0, |a| a.forms.len())
+    }
+
+    fn form_title(&self, i: usize) -> &str {
+        self.article
+            .as_ref()
+            .and_then(|a| a.forms.get(i))
+            .map(|f| f.title.as_str())
+            .unwrap_or("Form")
+    }
+
+    fn open_form(&mut self, i: usize) {
+        if self.article_forms() == 0 {
+            return;
+        }
+        let i = i.min(self.article_forms() - 1);
+        self.view = View::Form(i);
+        self.field_list.select(0);
+    }
+
+    fn show_forms(&mut self) {
+        if self.article_forms() == 0 {
+            return;
+        }
+        self.forms_list.select(0);
+        self.forms_list.set_len(self.article_forms());
+        self.view = View::Forms;
+    }
+
+    fn shown_field_index(&self, form: usize, row: usize) -> Option<usize> {
+        let a = self.article.as_ref()?;
+        let f = a.forms.get(form)?;
+        f.shown_fields().nth(row).map(|(i, _)| i)
+    }
+
+    fn field_rows(&self, form: usize) -> usize {
+        self.article
+            .as_ref()
+            .and_then(|a| a.forms.get(form))
+            .map_or(0, |f| f.shown_count() + 1)
+    }
+
+    fn edit_field_row(&mut self, form: usize, row: usize, cx: &mut Cx) {
+        let Some(fi) = self.shown_field_index(form, row) else {
+            self.submit_form(form, cx);
+            return;
+        };
+        let Some(field) = self
+            .article
+            .as_ref()
+            .and_then(|a| a.forms.get(form))
+            .and_then(|f| f.fields.get(fi))
+            .cloned()
+        else {
+            return;
+        };
+        match field.kind {
+            FieldKind::Checkbox => {
+                if let Some(f) = self
+                    .article
+                    .as_mut()
+                    .and_then(|a| a.forms.get_mut(form))
+                    .and_then(|f| f.fields.get_mut(fi))
+                {
+                    f.checked = !f.checked;
+                }
+            }
+            FieldKind::Choice => {
+                let labels: Vec<String> = field
+                    .options
+                    .iter()
+                    .map(|(_, l)| {
+                        if l.is_empty() {
+                            field.label.clone()
+                        } else {
+                            l.clone()
+                        }
+                    })
+                    .collect();
+                if labels.is_empty() {
+                    return;
+                }
+                let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+                let cur = field.options.iter().position(|(v, _)| *v == field.value);
+                self.choosing = Some((form, fi));
+                cx.choose(CMD_OPTION, &field.label, &refs, cur.or(Some(0)));
+            }
+            FieldKind::Password => {
+                self.editing = Some((form, fi));
+                let d = Dialog::password(&field.label)
+                    .value(&field.value)
+                    .yes("save");
+                cx.ask(ASK_FIELD, d);
+            }
+            FieldKind::Text | FieldKind::Textarea => {
+                self.editing = Some((form, fi));
+                let d = Dialog::text(&field.label, "value")
+                    .value(&field.value)
+                    .yes("save");
+                cx.ask(ASK_FIELD, d);
+            }
+            FieldKind::Hidden => {}
+        }
+    }
+
+    fn submit_form(&mut self, form: usize, cx: &mut Cx) {
+        let Some((method, url, body)) = self
+            .article
+            .as_ref()
+            .and_then(|a| a.forms.get(form))
+            .and_then(|f| f.request())
+        else {
+            cx.toast_tone(Tone::Critical, "This form has no web address.");
+            return;
+        };
+        let push_old = self.article.is_some();
+        match method {
+            Method::Get => self.begin_navigate(url, push_old, false, cx),
+            Method::Post => self.begin_navigate_post(url, body, push_old, cx),
+        }
+    }
+
+    fn set_article(&mut self, article: Article) {
+        if let Some(url) = &article.url {
+            self.address = url.clone();
+        }
+        self.article = Some(article);
+        self.editing = None;
+        self.choosing = None;
+        self.view = View::Article;
+        self.scroll.set(0);
+        self.layout.replace(None);
+    }
+
+    fn has_back(&self) -> bool {
+        match &self.view {
+            View::Article => !self.history.is_empty(),
+            View::Links | View::Forms | View::Form(_) | View::Downloads | View::Error(_) => true,
+            _ => false,
+        }
+    }
+
+    fn has_forward(&self) -> bool {
+        matches!(self.view, View::Article) && !self.forward.is_empty()
+    }
+
+    /// Browser Back: previous page, or out of Links/Downloads/Error.
+    fn go_back(&mut self) -> bool {
+        match &self.view {
+            View::Article => {
+                if let Some(prev) = self.history.pop() {
+                    if let Some(cur) = self.article.take() {
+                        self.forward.push(cur);
+                    }
+                    self.set_article(prev);
+                    true
+                } else {
+                    false
+                }
+            }
+            View::Links => {
+                self.view = View::Article;
+                true
+            }
+            View::Forms => {
+                self.view = View::Article;
+                true
+            }
+            View::Form(_) => {
+                self.view = View::Forms;
+                true
+            }
+            View::Downloads => {
+                self.view = if self.article.is_some() {
+                    View::Article
+                } else {
+                    View::Start
+                };
+                true
+            }
+            View::Error(_) => {
+                self.view = if self.article.is_some() {
+                    View::Article
+                } else {
+                    View::Start
+                };
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Browser Forward: the page Back left behind.
+    fn go_forward(&mut self) -> bool {
+        if !matches!(self.view, View::Article) {
+            return false;
+        }
+        let Some(next) = self.forward.pop() else {
+            return false;
+        };
+        if let Some(cur) = self.article.take() {
+            self.history.push(cur);
+        }
+        self.set_article(next);
+        true
+    }
+
+    fn ask_address(&mut self, cx: &mut Cx) {
+        let d = Dialog::text("Address", "example.com")
+            .value(&self.address)
+            .yes("open");
+        cx.ask(ASK_ADDRESS, d);
+    }
+
+    fn show_downloads(&mut self, cx: &mut Cx) {
+        self.reload_downloads();
+        self.view = View::Downloads;
+        let _ = cx;
+    }
+
+    /// curl arguments that look like a browser navigation: standard
+    /// headers, a cookie jar in the cache folder, and a referer when a link
+    /// is followed.
+    fn request_args(&self, referer: Option<&str>, nav: bool) -> Vec<String> {
+        let mut a: Vec<String> = vec![
+            self.curl.clone(),
+            "-sS".into(),
+            "-L".into(),
+            "--compressed".into(),
+            "--max-time".into(),
+            if nav { CURL_MAX_TIME.into() } else { CURL_DOWNLOAD_TIME.into() },
+            "--max-filesize".into(),
+            if nav { MAX_PAGE_SIZE.into() } else { MAX_DOWNLOAD.into() },
+            "--proto".into(),
+            "=http,https".into(),
+            "--proto-redir".into(),
+            "=http,https".into(),
+            "-A".into(),
+            UA.into(),
+            "-H".into(),
+            "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8".into(),
+            "-H".into(),
+            "Accept-Language: en-US,en;q=0.9,uk;q=0.8".into(),
+            "-H".into(),
+            "Upgrade-Insecure-Requests: 1".into(),
+            "-H".into(),
+            "Sec-Fetch-Dest: document".into(),
+            "-H".into(),
+            "Sec-Fetch-Mode: navigate".into(),
+            "-H".into(),
+            "Sec-Fetch-Site: none".into(),
+            "-H".into(),
+            "Sec-Fetch-User: ?1".into(),
+        ];
+        if let Some(r) = referer.filter(|r| !r.is_empty()) {
+            a.push("--referer".into());
+            a.push(r.to_string());
+        }
+        let cookies = self.work_dir().join("cookies.txt");
+        if cookies.is_file() {
+            a.push("-b".into());
+            a.push(cookies.to_string_lossy().into_owned());
+        }
+        a.push("-c".into());
+        a.push(cookies.to_string_lossy().into_owned());
+        a
+    }
+
+    fn begin_navigate(&mut self, url: String, push_old: bool, reload: bool, cx: &mut Cx) {
+        self.begin_request(url, push_old, reload, None, cx);
+    }
+
+    fn begin_navigate_post(&mut self, url: String, body: String, push_old: bool, cx: &mut Cx) {
+        self.begin_request(url, push_old, false, Some(body), cx);
+    }
+
+    fn begin_request(
+        &mut self,
+        url: String,
+        push_old: bool,
+        reload: bool,
+        post: Option<String>,
+        cx: &mut Cx,
+    ) {
+        if self.nav_job.is_some() {
+            cx.toast("Still loading the page");
+            return;
+        }
+        let work = self.work_dir();
+        if let Err(e) = fs::create_dir_all(&work) {
+            cx.toast_tone(
+                Tone::Critical,
+                &format!("Couldn't prepare the request: {e}"),
+            );
+            return;
+        }
+        let temp = self.temp_path("page");
+        let temp_s = temp.to_string_lossy().into_owned();
+        let referer = if reload {
+            None
+        } else {
+            self.article.as_ref().and_then(|a| a.url.clone())
+        };
+        let fmt = "%{http_code}\t%{content_type}\t%{url_effective}\n";
+        let mut args = self.request_args(referer.as_deref(), true);
+        if post.is_some() {
+            args.push("-H".into());
+            args.push("Content-Type: application/x-www-form-urlencoded".into());
+            if let Some(r) = &referer
+                && let Some(origin) = origin_of(r)
+            {
+                args.push("-H".into());
+                args.push(format!("Origin: {origin}"));
+            }
+            args.push("--data-binary".into());
+            args.push("@-".into());
+        }
+        args.push("-o".into());
+        args.push(temp_s);
+        args.push("-w".into());
+        args.push(fmt.into());
+        args.push("--".into());
+        args.push(url.clone());
+        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        let job = match &post {
+            Some(body) => cx.spawn_with_input(&argv, body.as_bytes()),
+            None => cx.spawn(&argv),
+        };
+        self.address = url.clone();
+        self.save_address(cx);
+        self.nav_job = Some(NavJob {
+            id: job,
+            url,
+            temp,
+            lines: Vec::new(),
+            push_old,
+            reload,
+        });
+        self.view = View::Loading;
+        self.scroll.set(0);
+    }
+
+    fn start_download(&mut self, url: String, cx: &mut Cx) {
+        if self.dl_job.is_some() {
+            cx.toast("A download is already running");
+            return;
+        }
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            cx.toast_tone(Tone::Critical, "Only web links open here.");
+            return;
+        }
+        let work = self.work_dir();
+        if let Err(e) = fs::create_dir_all(&work) {
+            cx.toast_tone(
+                Tone::Critical,
+                &format!("Couldn't prepare the download: {e}"),
+            );
+            return;
+        }
+        let temp = self.temp_path("dl");
+        let temp_s = temp.to_string_lossy().into_owned();
+        let referer = self.article.as_ref().and_then(|a| a.url.clone());
+        let mut args = self.request_args(referer.as_deref(), false);
+        args.push("-o".into());
+        args.push(temp_s);
+        args.push("--".into());
+        args.push(url.clone());
+        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        let job = cx.spawn(&argv);
+        let name = download_name(&url);
+        self.dl_job = Some(DownloadJob {
+            id: job,
+            url,
+            name,
+            temp,
+            lines: Vec::new(),
+        });
+        self.reload_downloads();
+        self.view = View::Downloads;
+    }
+
+    fn open_link(&mut self, idx: usize, cx: &mut Cx) {
+        let Some(url) = self
+            .article
+            .as_ref()
+            .and_then(|a| a.doc.links.get(idx))
+            .map(|l| l.url.clone())
+        else {
+            return;
+        };
+        if is_file_link(&url) {
+            self.start_download(url, cx);
+        } else if url.starts_with("http://") || url.starts_with("https://") {
+            self.begin_navigate(url, true, false, cx);
+        } else {
+            cx.toast_tone(Tone::Critical, "Only web links open here.");
+        }
+    }
+
+    fn open_download(&mut self, idx: usize, cx: &mut Cx) {
+        let Some(item) = self.downloads.get(idx).cloned() else {
+            return;
+        };
+        if !item.path.is_file() {
+            cx.toast_tone(Tone::Critical, "That file is gone.");
+            self.reload_downloads();
+            return;
+        }
+        cx.open_file(&item.path);
+    }
+
+    fn load_local(&mut self, path: &Path, cx: &mut Cx) {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        let stem = path
+            .file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| name.clone());
+        let bytes = match read_capped(path, MAX_PAGE_BYTES) {
+            Ok(b) => b,
+            Err(why) => {
+                cx.toast_tone(Tone::Critical, &why);
+                return;
+            }
+        };
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let is_html = matches!(ext.as_str(), "html" | "htm" | "xhtml") || looks_like_html(&bytes);
+        let forms = if is_html {
+            extract_forms(&text, None)
+        } else {
+            Vec::new()
+        };
+        let (title, markdown) = if is_html {
+            let (t, md) = html_to_markdown(&text, None);
+            (if t.is_empty() { stem.clone() } else { t }, md)
+        } else {
+            (stem.clone(), text)
+        };
+        let mut doc = parse_markdown(&markdown, None);
+        if doc.title.is_none() {
+            doc.title = Some(title.clone());
+        }
+        if doc.is_empty() && forms.is_empty() {
+            cx.toast_tone(Tone::Critical, "No readable text in this file.");
+            return;
+        }
+        let title = doc.title.clone().unwrap_or(title);
+        self.article = Some(Article {
+            url: None,
+            title,
+            host: String::new(),
+            doc,
+            forms,
+        });
+        self.history.clear();
+        self.scroll.set(0);
+        self.layout.replace(None);
+        self.view = View::Article;
+        cx.recent(path);
+    }
+
+    fn finish_nav(&mut self, j: NavJob, code: Option<i32>, cx: &mut Cx) {
+        let meta = j.lines.iter().rev().find_map(|l| {
+            let mut p = l.splitn(3, '\t');
+            let status = p.next()?.trim().parse::<u32>().ok()?;
+            let ctype = p.next()?.trim().to_ascii_lowercase();
+            let url = p.next()?.trim().to_string();
+            Some((status, ctype, url))
+        });
+        let ok = code == Some(0)
+            && meta
+                .as_ref()
+                .is_some_and(|(s, _, _)| (200..300).contains(s));
+        if !ok {
+            let _ = fs::remove_file(&j.temp);
+            let why = curl_error(&j.lines, code, meta.as_ref().map(|(s, _, _)| *s));
+            if self.article.is_some() {
+                self.view = View::Article;
+                cx.toast_tone(Tone::Critical, &why);
+            } else {
+                self.view = View::Error(why);
+            }
+            return;
+        }
+        let (status, ctype, final_url) = meta.unwrap_or((200, String::new(), j.url.clone()));
+        let _ = status;
+        let bytes = match read_capped(&j.temp, MAX_PAGE_BYTES) {
+            Ok(b) => b,
+            Err(why) => {
+                let _ = fs::remove_file(&j.temp);
+                if self.article.is_some() {
+                    self.view = View::Article;
+                    cx.toast_tone(Tone::Critical, &why);
+                } else {
+                    self.view = View::Error(why);
+                }
+                return;
+            }
+        };
+        let textual = ctype.is_empty()
+            || ctype.contains("html")
+            || ctype.starts_with("text/")
+            || ctype.contains("xml")
+            || ctype.contains("json")
+            || ctype.contains("markdown");
+        let html_like = looks_like_html(&bytes);
+        if !textual && !html_like {
+            // A link that looked like a page answered with a file: save it.
+            let name = download_name(&final_url);
+            match self.save_temp_as(&j.temp, &name) {
+                Ok(saved) => {
+                    self.reload_downloads();
+                    self.view = View::Downloads;
+                    cx.toast_tone(Tone::Ok, &format!("Saved {saved} to Downloads"));
+                }
+                Err(why) => {
+                    let _ = fs::remove_file(&j.temp);
+                    if self.article.is_some() {
+                        self.view = View::Article;
+                        cx.toast_tone(Tone::Critical, &why);
+                    } else {
+                        self.view = View::Error(why);
+                    }
+                }
+            }
+            return;
+        }
+        let _ = fs::remove_file(&j.temp);
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let is_html = ctype.contains("html") || html_like;
+        let forms = if is_html {
+            extract_forms(&text, Some(&final_url))
+        } else {
+            Vec::new()
+        };
+        let (html_title, mut markdown) = if is_html {
+            match readable_markdown(&text, &final_url) {
+                Some((title, md)) if !md.trim().is_empty() => (title, md),
+                _ => html_to_markdown(&text, Some(&final_url)),
+            }
+        } else {
+            (String::new(), text)
+        };
+        let host_name = host(&final_url);
+        let fallback_title = if html_title.trim().is_empty() {
+            if host_name.is_empty() {
+                "Web Reader".to_string()
+            } else {
+                host_name.clone()
+            }
+        } else {
+            html_title.trim().to_string()
+        };
+        // Readability keeps the page body; put its title at the top when the
+        // body did not start with a heading. Drop a bare repeated title line
+        // (Wikipedia starts with the h1 text outside the article heading).
+        let mut lines: Vec<&str> = markdown.lines().collect();
+        while lines.first().is_some_and(|l| l.trim().is_empty()) {
+            lines.remove(0);
+        }
+        if let Some(first) = lines.first().copied() {
+            let t = first.trim();
+            let bare = !t.is_empty()
+                && !t.starts_with('#')
+                && !t.starts_with('*')
+                && !t.starts_with('-')
+                && !t.starts_with('[');
+            if bare && fallback_title.starts_with(t) && !t.contains(' ') {
+                lines.remove(0);
+                markdown = lines.join("\n");
+            }
+        }
+        let first_heading = markdown
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .is_some_and(|l| l.trim_start().starts_with('#'));
+        if !first_heading && !html_title.trim().is_empty() {
+            let clean: String = html_title
+                .trim()
+                .chars()
+                .map(|c| if matches!(c, '[' | ']') { ' ' } else { c })
+                .collect();
+            markdown = format!("# {clean}\n\n{markdown}");
+        }
+        let mut doc = parse_markdown(&markdown, Some(&final_url));
+        if doc.title.is_none() {
+            doc.title = Some(fallback_title);
+        }
+        if doc.is_empty() {
+            if self.article.is_some() {
+                self.view = View::Article;
+                cx.toast_tone(Tone::Critical, "No readable text on this page.");
+            } else {
+                self.view = View::Error("No readable text on this page.".into());
+            }
+            return;
+        }
+        let title = doc.title.clone().unwrap_or_else(|| final_url.clone());
+        let article = Article {
+            url: Some(final_url.clone()),
+            title,
+            host: host_name,
+            doc,
+            forms,
+        };
+        if let Some(old) = self.article.take()
+            && j.push_old
+        {
+            self.history.push(old);
+        }
+        if !j.reload {
+            self.forward.clear();
+        }
+        self.set_article(article);
+        self.address = final_url;
+        self.ensure_layout();
+    }
+
+    fn save_temp_as(&self, temp: &Path, name: &str) -> Result<String, String> {
+        let dir = self.downloads_dir();
+        fs::create_dir_all(&dir).map_err(|e| format!("Couldn't create Downloads: {e}"))?;
+        let final_path = unique_path(&dir, name);
+        move_file(temp, &final_path).map_err(|e| format!("Couldn't save the file: {e}"))?;
+        Ok(final_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| name.to_string()))
+    }
+
+    fn finish_download(&mut self, j: DownloadJob, code: Option<i32>, cx: &mut Cx) {
+        if code == Some(0) && j.temp.is_file() {
+            match self.save_temp_as(&j.temp, &j.name) {
+                Ok(saved) => {
+                    self.reload_downloads();
+                    cx.toast_tone(Tone::Ok, &format!("Saved {saved} to Downloads"));
+                }
+                Err(why) => {
+                    let _ = fs::remove_file(&j.temp);
+                    cx.toast_tone(Tone::Critical, &why);
+                }
+            }
+        } else {
+            let _ = fs::remove_file(&j.temp);
+            let mut why = curl_error(&j.lines, code, None);
+            if code == Some(0) {
+                why = "The download didn't save a file.".into();
+            }
+            cx.toast_tone(Tone::Critical, &why);
+        }
+        let _ = &j.url;
+    }
+
+    fn draw_article(&self, ui: &mut Ui) {
+        let area = ui.rest();
+        let t = *ui.theme();
+        let (x, _) = ui.column();
+        let r = Rect::new(x, area.y, self.width, (area.h - t.m.margin_v).max(1));
+        self.visible_h.set(r.h);
+        self.ensure_layout();
+        let cache = self.layout.borrow();
+        let Some((_, lay)) = &*cache else {
+            return;
+        };
+        let first = layout::clamp_first(&lay.lines, r.h, self.scroll.get());
+        if first != self.scroll.get() {
+            self.scroll.set(first);
+        }
+        layout::draw(ui.canvas(), &t, &lay.lines, first, x, r, true);
+    }
+
+    fn draw_forms(&self, ui: &mut Ui) {
+        let Some(article) = &self.article else {
+            return;
+        };
+        if article.forms.is_empty() {
+            ui.message("list", "No forms on this page.");
+            return;
+        }
+        let counts: Vec<String> = article
+            .forms
+            .iter()
+            .map(|f| {
+                let n = f.shown_count();
+                if n == 1 {
+                    "1 field".into()
+                } else {
+                    format!("{n} fields")
+                }
+            })
+            .collect();
+        let rows: Vec<Row> = article
+            .forms
+            .iter()
+            .zip(&counts)
+            .map(|(f, n)| Row::link(&f.title).value(n).icon("list"))
+            .collect();
+        ui.list(&self.forms_list, &rows);
+    }
+
+    fn draw_form(&self, fi: usize, ui: &mut Ui) {
+        let Some(form) = self.article.as_ref().and_then(|a| a.forms.get(fi)) else {
+            return;
+        };
+        let displays: Vec<String> = form.fields.iter().map(|f| f.display()).collect();
+        let mut rows: Vec<Row> = Vec::new();
+        for (i, f) in form.shown_fields() {
+            let value = displays.get(i).map(String::as_str).unwrap_or("");
+            let row = match f.kind {
+                FieldKind::Checkbox => Row::toggle(&f.label, f.checked).icon("check"),
+                FieldKind::Choice => Row::choice(&f.label, value).icon("list"),
+                FieldKind::Password => Row::link(&f.label).value(value).icon("lock"),
+                _ => Row::link(&f.label).value(value).icon("pencil"),
+            };
+            rows.push(row);
+        }
+        let submit = if form.submit_label.trim().is_empty()
+            || form.submit_label.eq_ignore_ascii_case("submit")
+        {
+            "Submit form".to_string()
+        } else {
+            form.submit_label.clone()
+        };
+        rows.push(Row::link(&submit).icon("check-check"));
+        ui.list(&self.field_list, &rows);
+    }
+
+    fn draw_downloads(&self, ui: &mut Ui) {
+        if let Some(dl) = &self.dl_job {
+            ui.progress(&format!("Saving {}", dl.name), None, 0);
+        }
+        if self.downloads.is_empty() {
+            if self.dl_job.is_none() {
+                ui.message("download", "No downloads yet.");
+            }
+            return;
+        }
+        let rows: Vec<Row> = self
+            .downloads
+            .iter()
+            .map(|d| Row::link(&d.name).value(&d.size).icon(d.icon))
+            .collect();
+        ui.list(&self.dl_list, &rows);
+    }
+
+    fn draw_links(&self, ui: &mut Ui) {
+        let Some(article) = &self.article else {
+            ui.message("link", "No links on this page.");
+            return;
+        };
+        if article.doc.links.is_empty() {
+            ui.message("link", "No links on this page.");
+            return;
+        }
+        let rows: Vec<Row> = article
+            .doc
+            .links
+            .iter()
+            .map(|l| {
+                let label = if l.text.trim().is_empty() {
+                    l.url.as_str()
+                } else {
+                    l.text.trim()
+                };
+                let icon = if is_file_link(&l.url) {
+                    "download"
+                } else {
+                    "link"
+                };
+                Row::link(label).icon(icon)
+            })
+            .collect();
+        ui.list(&self.link_list, &rows);
+    }
+}
+
+impl Default for WebReader {
+    fn default() -> Self {
+        WebReader::new()
+    }
+}
+
+impl Page for WebReader {
+    fn title(&self) -> &str {
+        match &self.view {
+            View::Start | View::Loading => "Web Reader",
+            View::Article => self
+                .article
+                .as_ref()
+                .map(|a| a.title.as_str())
+                .unwrap_or("Web Reader"),
+            View::Links => "Links",
+            View::Forms => "Forms",
+            View::Form(i) => self.form_title(*i),
+            View::Downloads => "Downloads",
+            View::Error(_) => "Couldn't open",
+        }
+    }
+
+    fn icon(&self) -> &str {
+        match &self.view {
+            View::Links => "link",
+            View::Forms => "list",
+            View::Form(_) => "pencil",
+            View::Downloads => "download",
+            _ => APP_ICON,
+        }
+    }
+
+    fn context(&self) -> Option<&str> {
+        match self.view {
+            View::Article | View::Links | View::Forms | View::Form(_) => self
+                .article
+                .as_ref()
+                .map(|a| a.host.as_str())
+                .filter(|h| !h.is_empty()),
+            _ => None,
+        }
+    }
+
+    fn about(&self) -> &str {
+        "Reads web pages as clean text. Links to files save in Downloads, where Enter opens them."
+    }
+
+    fn status(&self) -> Option<(&str, Tone)> {
+        if self.dl_job.is_some() {
+            Some(("SAVE", Tone::Info))
+        } else if self.nav_job.is_some() && !matches!(self.view, View::Loading) {
+            Some(("LOAD", Tone::Info))
+        } else {
+            None
+        }
+    }
+
+    fn start(&mut self, cx: &mut Cx) {
+        self.theme = *cx.theme();
+        self.width = content_width(&self.theme);
+        let h = (self.theme.m.height
+            - self.theme.m.bar_h
+            - self.theme.m.hint_h
+            - 2 * self.theme.m.margin_v)
+            .max(20);
+        self.visible_h.set(h);
+        if let Some(a) = cx.settings().get_str(KEY_ADDRESS) {
+            self.address = a.to_string();
+        }
+        self.reload_downloads();
+    }
+
+    fn bars(&self) -> Bars {
+        let chip = |_key, icon, word, cmd| Chip::new(icon, word).runs(cmd);
+        match &self.view {
+            View::Start => Bars::top().chip(6, chip(6, "download", "Saved", CMD_DOWNLOADS)),
+            View::Loading => Bars::top(),
+            View::Error(_) => Bars::top().chip(6, chip(6, "download", "Saved", CMD_DOWNLOADS)),
+            View::Article => Bars::top()
+                .chip(
+                    5,
+                    Chip::new("link", "Links")
+                        .runs(CMD_LINKS)
+                        .disabled(self.article_links() == 0),
+                )
+                .chip(6, chip(6, "download", "Saved", CMD_DOWNLOADS))
+                .chip(7, chip(7, "globe", "Address", CMD_ADDRESS)),
+            View::Links => Bars::top()
+                .chip(
+                    5,
+                    Chip::new("file-text", "Article")
+                        .runs(CMD_ARTICLE)
+                        .disabled(self.article.is_none()),
+                )
+                .chip(6, chip(6, "download", "Saved", CMD_DOWNLOADS))
+                .chip(7, chip(7, "globe", "Address", CMD_ADDRESS)),
+            View::Forms => Bars::top()
+                .chip(
+                    5,
+                    Chip::new("file-text", "Article")
+                        .runs(CMD_ARTICLE)
+                        .disabled(self.article.is_none()),
+                )
+                .chip(6, chip(6, "download", "Saved", CMD_DOWNLOADS))
+                .chip(7, chip(7, "globe", "Address", CMD_ADDRESS)),
+            View::Form(_) => Bars::top()
+                .chip(5, Chip::new("list", "Forms").runs(CMD_FORMS))
+                .chip(6, chip(6, "download", "Saved", CMD_DOWNLOADS))
+                .chip(7, chip(7, "globe", "Address", CMD_ADDRESS)),
+            View::Downloads => Bars::top()
+                .chip(
+                    5,
+                    Chip::new("file-text", "Article")
+                        .runs(CMD_ARTICLE)
+                        .disabled(self.article.is_none()),
+                )
+                .chip(6, chip(6, "refresh-cw", "Reload", CMD_RELOAD))
+                .chip(7, chip(7, "globe", "Address", CMD_ADDRESS)),
+        }
+    }
+
+    fn commands(&self, c: &mut Commands) {
+        c.group("Web Reader");
+        c.add(
+            Command::action(CMD_ADDRESS, "Open address")
+                .keys("g")
+                .opens(),
+        );
+        c.add(
+            Command::action(CMD_BACK, "Back")
+                .keys("z")
+                .opens()
+                .enabled(self.has_back()),
+        );
+        c.add(
+            Command::action(CMD_FORWARD, "Forward")
+                .keys("c")
+                .opens()
+                .enabled(self.has_forward()),
+        );
+        c.add(
+            Command::action(
+                CMD_RELOAD,
+                if matches!(self.view, View::Downloads) {
+                    "Reload downloads"
+                } else {
+                    "Reload page"
+                },
+            )
+            .keys("r")
+            .enabled(match &self.view {
+                View::Article | View::Error(_) | View::Links => {
+                    self.article.as_ref().is_some_and(|a| a.url.is_some())
+                }
+                View::Downloads => true,
+                _ => false,
+            }),
+        );
+        c.add(
+            Command::action(CMD_HOME, "Start page")
+                .keys("b")
+                .opens()
+                .enabled(!matches!(self.view, View::Start)),
+        );
+        c.add(
+            Command::action(CMD_DOWNLOADS, "Downloads")
+                .keys("d")
+                .opens(),
+        );
+        c.add(
+            Command::action(CMD_LINKS, "Links")
+                .keys("l")
+                .opens()
+                .enabled(self.article_links() > 0),
+        );
+        c.add(
+            Command::action(CMD_ARTICLE, "Article")
+                .keys("p")
+                .opens()
+                .enabled(self.article.is_some()),
+        );
+        c.add(
+            Command::action(CMD_FORMS, "Forms")
+                .keys("m")
+                .opens()
+                .enabled(self.article_forms() > 0 && !matches!(self.view, View::Forms)),
+        );
+        c.add(
+            Command::action(CMD_SUBMIT, "Submit form").enabled(matches!(self.view, View::Form(_))),
+        );
+        if let View::Article = self.view {
+            c.add(
+                Command::action(CMD_SCROLL_UP, "Scroll up")
+                    .keys("f")
+                    .keys_only()
+                    .repeats(),
+            );
+            c.add(
+                Command::action(CMD_SCROLL_DOWN, "Scroll down")
+                    .keys("x")
+                    .keys_only()
+                    .repeats(),
+            );
+            c.add(
+                Command::action(CMD_PAGE_UP, "A screen up")
+                    .keys("pgup")
+                    .keys_only(),
+            );
+            c.add(
+                Command::action(CMD_PAGE_DOWN, "A screen down")
+                    .keys("pgdn")
+                    .keys_only(),
+            );
+            c.add(Command::action(CMD_TOP, "Top").keys("home").keys_only());
+            c.add(
+                Command::action(CMD_BOTTOM, "Bottom")
+                    .keys("end")
+                    .keys_only(),
+            );
+        }
+    }
+
+    fn command(&mut self, id: u32, _step: Step, cx: &mut Cx) {
+        match id {
+            CMD_ADDRESS => self.ask_address(cx),
+            CMD_BACK => {
+                self.go_back();
+            }
+            CMD_FORWARD => {
+                self.go_forward();
+            }
+            CMD_HOME => self.view = View::Start,
+            CMD_DOWNLOADS => self.show_downloads(cx),
+            CMD_LINKS => {
+                if self.article_links() > 0 {
+                    self.link_list.select(0);
+                    self.link_list.set_len(self.article_links());
+                    self.view = View::Links;
+                }
+            }
+            CMD_FORMS => self.show_forms(),
+            CMD_SUBMIT => {
+                if let View::Form(i) = self.view {
+                    self.submit_form(i, cx);
+                }
+            }
+            CMD_OPTION => {
+                if let Step::Nth(n) = _step
+                    && let Some((form, fi)) = self.choosing.take()
+                    && let Some(f) = self
+                        .article
+                        .as_mut()
+                        .and_then(|a| a.forms.get_mut(form))
+                        .and_then(|f| f.fields.get_mut(fi))
+                    && let Some((value, _)) = f.options.get(n)
+                {
+                    f.value = value.clone();
+                }
+            }
+            CMD_ARTICLE => {
+                if self.article.is_some() {
+                    self.view = View::Article;
+                }
+            }
+            CMD_RELOAD => match self.view {
+                View::Article | View::Links | View::Error(_) => {
+                    if let Some(url) = self.article.as_ref().and_then(|a| a.url.clone()) {
+                        self.begin_navigate(url, false, true, cx);
+                    } else if matches!(self.view, View::Error(_)) {
+                        self.ask_address(cx);
+                    } else {
+                        cx.toast("This page came from a file.");
+                    }
+                }
+                View::Downloads => self.reload_downloads(),
+                _ => {}
+            },
+            CMD_SCROLL_UP => self.scroll_by(-(SCROLL_LINES as isize)),
+            CMD_SCROLL_DOWN => self.scroll_by(SCROLL_LINES as isize),
+            CMD_PAGE_UP => self.scroll_by(-(self.page_lines() as isize)),
+            CMD_PAGE_DOWN => self.scroll_by(self.page_lines() as isize),
+            CMD_TOP => self.scroll.set(0),
+            CMD_BOTTOM => self.scroll.set(self.max_first()),
+            _ => {}
+        }
+    }
+
+    fn answer(&mut self, id: u32, answer: Answer, cx: &mut Cx) {
+        match id {
+            ASK_FIELD => match answer {
+                Answer::Yes(text) => {
+                    if let Some((form, fi)) = self.editing.take()
+                        && let Some(f) = self
+                            .article
+                            .as_mut()
+                            .and_then(|a| a.forms.get_mut(form))
+                            .and_then(|f| f.fields.get_mut(fi))
+                    {
+                        f.value = text;
+                    }
+                }
+                Answer::No | _ => self.editing = None,
+            },
+            ASK_ADDRESS => {
+                if let Answer::Yes(text) = answer {
+                    match normalize_input(&text) {
+                        Ok(url) => {
+                            let push_old = self.article.is_some();
+                            self.begin_navigate(url, push_old, false, cx);
+                        }
+                        Err(e) => {
+                            let d = Dialog::text("Address", "example.com")
+                                .value(text.trim())
+                                .error(e.text())
+                                .yes("open");
+                            cx.ask(ASK_ADDRESS, d);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn key(&mut self, key: Key, cx: &mut Cx) {
+        match &self.view {
+            View::Start => {
+                if key == Key::Enter {
+                    self.ask_address(cx);
+                }
+            }
+            View::Error(_) => {
+                if key == Key::Enter {
+                    self.ask_address(cx);
+                }
+            }
+            View::Article => match key {
+                Key::Left => {
+                    self.go_back();
+                }
+                Key::Right => {
+                    self.go_forward();
+                }
+                Key::Up => self.scroll_by(-(SCROLL_LINES as isize)),
+                Key::Down => self.scroll_by(SCROLL_LINES as isize),
+                Key::Other(codes::PAGEUP) => self.scroll_by(-(self.page_lines() as isize)),
+                Key::Other(codes::PAGEDOWN) => self.scroll_by(self.page_lines() as isize),
+                Key::Other(codes::HOME) => self.scroll.set(0),
+                Key::Other(codes::END) => self.scroll.set(self.max_first()),
+                _ => {}
+            },
+            View::Links => {
+                self.link_list.set_len(self.article_links());
+                if let Some(Action::Open(i)) = self.link_list.key(key) {
+                    self.open_link(i, cx);
+                }
+            }
+            View::Forms => {
+                self.forms_list.set_len(self.article_forms());
+                if let Some(Action::Open(i)) = self.forms_list.key(key) {
+                    self.open_form(i);
+                }
+            }
+            View::Form(fi) => {
+                let fi = *fi;
+                self.field_list.set_len(self.field_rows(fi));
+                if let Some(Action::Open(i)) = self.field_list.key(key) {
+                    self.edit_field_row(fi, i, cx);
+                }
+            }
+            View::Downloads => {
+                self.dl_list.set_len(self.downloads.len());
+                if let Some(Action::Open(i)) = self.dl_list.key(key) {
+                    self.open_download(i, cx);
+                }
+            }
+            View::Loading => {}
+        }
+        let _ = cx;
+    }
+
+    fn back(&mut self, cx: &mut Cx) -> bool {
+        match &self.view {
+            View::Start => true,
+            View::Loading => {
+                cx.toast("Still loading the page");
+                false
+            }
+            View::Article => {
+                if !self.go_back() {
+                    self.view = View::Start;
+                }
+                false
+            }
+            View::Links | View::Forms | View::Form(_) | View::Downloads | View::Error(_) => {
+                self.go_back();
+                false
+            }
+        }
+    }
+
+    fn can_back(&self) -> bool {
+        !matches!(self.view, View::Start | View::Loading)
+    }
+
+    fn draw(&self, ui: &mut Ui) {
+        match &self.view {
+            View::Start => {
+                ui.notice(
+                    "globe",
+                    None,
+                    "No page open",
+                    "Enter opens Address. Links to files save in Downloads.",
+                    &[("Enter", "address")],
+                );
+            }
+            View::Loading => {
+                let note = if self.address.is_empty() {
+                    String::new()
+                } else {
+                    host(&self.address)
+                };
+                ui.notice("globe", None, "Opening the page", &note, &[]);
+            }
+            View::Article => self.draw_article(ui),
+            View::Links => self.draw_links(ui),
+            View::Forms => self.draw_forms(ui),
+            View::Form(i) => self.draw_form(*i, ui),
+            View::Downloads => self.draw_downloads(ui),
+            View::Error(why) => {
+                ui.notice(
+                    "triangle-alert",
+                    Some(Tone::Critical),
+                    "Couldn't open the page",
+                    why,
+                    &[("Enter", "address"), ("Esc", "back")],
+                );
+            }
+        }
+    }
+
+    fn opened(&mut self, paths: &[PathBuf], cx: &mut Cx) {
+        if let Some(p) = paths.last() {
+            self.load_local(p, cx);
+        }
+    }
+
+    fn uncovered(&mut self, _: &mut Cx) {
+        if matches!(self.view, View::Downloads) {
+            self.reload_downloads();
+        }
+    }
+
+    fn job(&mut self, job: Job, event: JobEvent, cx: &mut Cx) {
+        if self.nav_job.as_ref().is_some_and(|j| j.id == job) {
+            match event {
+                JobEvent::Line(l) => {
+                    if let Some(j) = self.nav_job.as_mut() {
+                        j.lines.push(l);
+                    }
+                }
+                JobEvent::Done(code) => {
+                    if let Some(j) = self.nav_job.take() {
+                        self.finish_nav(j, code, cx);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        if self.dl_job.as_ref().is_some_and(|j| j.id == job) {
+            match event {
+                JobEvent::Line(l) => {
+                    if let Some(j) = self.dl_job.as_mut() {
+                        j.lines.push(l);
+                    }
+                }
+                JobEvent::Done(code) => {
+                    if let Some(j) = self.dl_job.take() {
+                        self.finish_download(j, code, cx);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn pointer(&mut self, e: &Pointer, _: &mut Cx) -> bool {
+        if matches!(self.view, View::Article)
+            && let PointerKind::Wheel(n) = e.kind
+        {
+            self.scroll_by(n as isize);
+            return true;
+        }
+        false
+    }
+
+    fn low_memory(&mut self, _: u8, _: &mut Cx) {
+        self.layout.replace(None);
+    }
+
+    fn stop(&mut self, _: &mut Cx) {
+        if let Some(j) = self.nav_job.take() {
+            let _ = fs::remove_file(j.temp);
+        }
+        if let Some(j) = self.dl_job.take() {
+            let _ = fs::remove_file(j.temp);
+        }
+    }
+}
+
+fn origin_of(url: &str) -> Option<String> {
+    let i = url.find("://")?;
+    let rest = &url[i + 3..];
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    if end == 0 {
+        return None;
+    }
+    Some(format!("{}://{}", &url[..i], &rest[..end]))
+}
+
+fn content_width(t: &Theme) -> i32 {
+    (t.m.width - 2 * (t.m.margin + 3) - t.m.scrollbar_w).max(40)
+}
+
+fn read_capped(path: &Path, max: usize) -> Result<Vec<u8>, String> {
+    let f = fs::File::open(path).map_err(|e| format!("Couldn't open the file: {e}"))?;
+    let mut buf = Vec::new();
+    f.take(max as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Couldn't read the file: {e}"))?;
+    if buf.len() > max {
+        return Err("The file is too large to read.".into());
+    }
+    Ok(buf)
+}
+
+fn looks_like_html(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(1024)];
+    let s = String::from_utf8_lossy(head).to_ascii_lowercase();
+    let s = s.trim_start();
+    s.starts_with("<!doctype html")
+        || s.starts_with("<html")
+        || s.contains("<body")
+        || s.contains("<article")
+}
+
+fn curl_error(lines: &[String], code: Option<i32>, status: Option<u32>) -> String {
+    if let Some(s) = status
+        && s >= 400
+    {
+        return format!("The site answered with error {s}.");
+    }
+    for l in lines.iter().rev() {
+        let lower = l.to_ascii_lowercase();
+        if lower.contains("could not resolve") || lower.contains("name or service not known") {
+            return "Couldn't find that site. Check the address.".into();
+        }
+        if lower.contains("timed out") || lower.contains("timeout") {
+            return "The site took too long to answer.".into();
+        }
+        if lower.contains("connection refused") || lower.contains("failed to connect") {
+            return "Couldn't connect to that site.".into();
+        }
+        if lower.contains("ssl") || lower.contains("certificate") {
+            return "The site's secure connection failed.".into();
+        }
+        if lower.contains("too large") || lower.contains("maximum file size") {
+            return "The page is too large to read.".into();
+        }
+        if let Some((_, msg)) = l.split_once("curl:") {
+            let m = msg.trim();
+            if let Some((_, after)) = m.split_once("returned error: ") {
+                return format!("The site answered with error {}.", after.trim());
+            }
+            if !m.is_empty() {
+                return format!("Couldn't open the page ({m}).");
+            }
+        }
+    }
+    if code.is_none() {
+        "Couldn't start curl. Is it installed?".into()
+    } else {
+        "Couldn't open the page.".into()
+    }
+}
+
+fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    if fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    fs::copy(from, to)?;
+    let _ = fs::remove_file(from);
+    Ok(())
+}
+
+fn unique_path(dir: &Path, name: &str) -> PathBuf {
+    let name = name.trim_matches('.').trim();
+    let name = if name.is_empty() { "download" } else { name };
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    for n in 1..10_000 {
+        let candidate = dir.join(format!("{stem} ({n}){ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    dir.join(format!("{stem}-{}", std::process::id()))
+}
+
+fn format_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.1} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn icon_for(name: &str) -> &'static str {
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "heic" | "avif" => "file-image",
+        "mp4" | "mkv" | "webm" | "mov" | "avi" => "file-video",
+        "mp3" | "flac" | "ogg" | "wav" | "m4a" | "opus" => "file-music",
+        "zip" | "tar" | "gz" | "xz" | "7z" | "rar" | "deb" | "apk" => "file-archive",
+        _ => "file-text",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_sizes_and_icons() {
+        assert_eq!(format_size(500), "500 B");
+        assert_eq!(format_size(2048), "2 KB");
+        assert_eq!(format_size(2 * 1024 * 1024), "2.0 MB");
+        assert_eq!(icon_for("a.pdf"), "file-text");
+        assert_eq!(icon_for("a.JPG"), "file-image");
+        assert_eq!(icon_for("a.tar.gz"), "file-archive");
+    }
+
+    #[test]
+    fn unique_names_count_up() {
+        let dir =
+            std::env::temp_dir().join(format!("cpz-web-reader-unique-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let a = unique_path(&dir, "report.pdf");
+        assert_eq!(a.file_name().unwrap(), "report.pdf");
+        fs::write(&a, b"x").unwrap();
+        let b = unique_path(&dir, "report.pdf");
+        assert_eq!(b.file_name().unwrap(), "report (1).pdf");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Web Reader
+Comment=Web pages as clean text
+Exec=/usr/bin/cpz-web-reader %f
+Icon=share/images/cpz-web-reader.png
+Terminal=false
+MimeType=text/html;application/xhtml+xml;text/markdown;
+X-Gh0st-SDK=1
+X-Gh0st-Screen=any
+X-Gh0st-Permissions=network

@@ -1,0 +1,27 @@
+[package]
+name = "cpz-web-reader"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+description = "Web Reader: web pages as clean text for the CardputerZero"
+publish = false
+
+[[bin]]
+name = "cpz-web-reader"
+path = "src/main.rs"
+
+[dependencies]
+gh0st-app = { git = "https://github.com/therezor/CardPuterZeroOS", branch = "sdk-v1" }
+# Readability extraction and HTML to Markdown for real pages: the same
+# algorithm Firefox Reader View uses, in pure Rust.
+dom_smoothie = "0.20"
+
+# Gh0st's own profile: small code, one unit, no symbols, for a 512 MB device.
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+incremental = false

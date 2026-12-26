@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Format, lint and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --all-targets --locked
+
+  build:
+    name: Build the arm64 app and .deb
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: musl-arm64
+      - name: Build
+        run: cargo build --locked --release --target aarch64-unknown-linux-musl
+      - name: Package
+        run: ./build-deb.sh
+      - name: Check the binary is static aarch64
+        run: |
+          file target/aarch64-unknown-linux-musl/release/cpz-web-reader
+          file target/aarch64-unknown-linux-musl/release/cpz-web-reader | grep -q 'ARM aarch64'
+          file target/aarch64-unknown-linux-musl/release/cpz-web-reader | grep -q 'statically linked'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cpz-web-reader-arm64-deb
+          path: cpz-web-reader_*.deb
+          if-no-files-found: error

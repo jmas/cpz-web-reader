@@ -1,0 +1,242 @@
+//! Web Reader's curl jobs, alone in their own test binary: the SDK reaps
+//! every child of the process, so job tests never share a binary.
+
+use cpz_web_reader::app::WebReader;
+use gh0st_app::testing::Driver;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// One Driver with children at a time: the SDK reaps every child of the
+/// process, so two test threads must not run jobs together.
+static ONE: Mutex<()> = Mutex::new(());
+
+fn home(name: &str) -> PathBuf {
+    let h = std::env::temp_dir().join(format!("cpz-web-reader-jobs-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&h);
+    fs::create_dir_all(&h).unwrap();
+    h
+}
+
+fn write_page(home: &Path) -> PathBuf {
+    let p = home.join("page.html");
+    fs::write(
+        &p,
+        r#"<!doctype html><html><head><title>Test Page</title></head>
+        <body><article>
+        <h1>Test Page</h1>
+        <p><a href="https://example.com/report.pdf">Download report</a></p>
+        </article></body></html>"#,
+    )
+    .unwrap();
+    p
+}
+
+/// A curl stand-in: scans `-o PATH` and writes `CONTENT` there.
+fn fake_curl(home: &Path, content: &str) -> PathBuf {
+    let p = home.join("fake-curl");
+    fs::write(
+        &p,
+        format!(
+            "#!/bin/sh\nout=''\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = '-o' ]; then shift; out=\"$1\"; fi\n  shift\ndone\n[ -n \"$out\" ] && printf '%s' '{content}' > \"$out\"\nexit 0\n"
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+/// A curl stand-in for a page fetch: writes `BODY` to `-o PATH` and prints
+/// the `-w` metadata line.
+fn fake_page_curl(home: &Path, body: &str, ctype: &str, url: &str) -> PathBuf {
+    let p = home.join("fake-page-curl");
+    let script = format!(
+        "#!/bin/sh\nout=''\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = '-o' ]; then shift; out=\"$1\"; fi\n  shift\ndone\n[ -n \"$out\" ] && cat > \"$out\" <<'EOF'\n{body}\nEOF\nprintf '200\\t{ctype}\\t{url}\\n'\nexit 0\n"
+    );
+    fs::write(&p, script).unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+#[test]
+fn file_link_downloads_to_downloads_and_opens_with_enter() {
+    let _one = ONE.lock().unwrap();
+    let h = home("download");
+    let path = write_page(&h);
+    let curl = fake_curl(&h, "PDF DATA");
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.open(&[path.as_path()]);
+    d.frame();
+    d.keys("l");
+    d.frame();
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    let saved = h.join("Downloads/report.pdf");
+    assert!(saved.is_file(), "the file is saved under its URL name");
+    assert_eq!(fs::read(&saved).unwrap(), b"PDF DATA");
+    assert_eq!(d.title(), "Downloads");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+
+    d.keys("enter");
+    let opened = d.opened_requests();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0].1, saved);
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn typed_address_fetches_and_renders_a_page() {
+    let _one = ONE.lock().unwrap();
+    let h = home("fetch");
+    let body = r#"<!doctype html><html><head><title>Example Article</title></head><body><article><h1>Example Article</h1><p>Readable text from a site.</p></article></body></html>"#;
+    let curl = fake_page_curl(
+        &h,
+        body,
+        "text/html; charset=utf-8",
+        "https://example.com/article",
+    );
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.frame();
+    d.keys("enter");
+    d.keys("type example.com/article");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Example Article");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn a_binary_response_is_saved_to_downloads() {
+    let _one = ONE.lock().unwrap();
+    let h = home("binary");
+    let curl = fake_page_curl(
+        &h,
+        "PDF DATA",
+        "application/pdf",
+        "https://example.com/report.pdf",
+    );
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.frame();
+    d.keys("enter");
+    d.keys("type example.com/report");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Downloads");
+    let saved = h.join("Downloads/report.pdf");
+    assert_eq!(fs::read(&saved).unwrap(), b"PDF DATA\n");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn back_and_forward_move_between_pages() {
+    let _one = ONE.lock().unwrap();
+    let h = home("history");
+    let page = h.join("page.html");
+    fs::write(
+        &page,
+        r#"<!doctype html><html><head><title>First Page</title></head><body><article>
+        <h1>First Page</h1>
+        <p>Some text before the link. <a href="https://example.com/next.html">Next page</a></p>
+        </article></body></html>"#,
+    )
+    .unwrap();
+    let curl = fake_page_curl(
+        &h,
+        "<!doctype html><html><head><title>Next Page</title></head><body><article><h1>Next Page</h1><p>The second page has enough text to be readable by the extractor.</p></article></body></html>",
+        "text/html; charset=utf-8",
+        "https://example.com/next.html",
+    );
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.open(&[page.as_path()]);
+    d.frame();
+    assert_eq!(d.title(), "First Page");
+    d.keys("l");
+    d.frame();
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Next Page");
+    // Back and forward, as browser keys and menu items do.
+    d.keys("z");
+    d.frame();
+    assert_eq!(d.title(), "First Page");
+    d.keys("c");
+    d.frame();
+    assert_eq!(d.title(), "Next Page");
+    d.keys("z");
+    d.frame();
+    assert_eq!(d.title(), "First Page");
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn fills_and_submits_a_form() {
+    let _one = ONE.lock().unwrap();
+    let h = home("forms");
+    let page = h.join("form.html");
+    fs::write(
+        &page,
+        r#"<!doctype html><html><head><title>Search Page</title></head><body><article>
+        <h1>Search Page</h1>
+        <p>Some article text so the page is readable. Use the form below to search.</p>
+        <form action="https://example.com/search" method="post" name="site-search">
+          <label for="q">Query</label><input id="q" name="q" value="rust">
+          <label><input type="checkbox" name="exact" value="1"> Exact match</label>
+          <label for="lang">Language</label>
+          <select id="lang" name="lang"><option value="en">English</option><option value="uk">Ukrainian</option></select>
+          <input type="hidden" name="token" value="abc">
+          <input type="submit" value="Search">
+        </form>
+        </article></body></html>"#,
+    )
+    .unwrap();
+    let log = h.join("body.txt");
+    let curl = h.join("fake-post-curl");
+    let script = format!(
+        "#!/bin/sh\nout=''\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = '-o' ]; then shift; out=\"$1\"; fi\n  shift\ndone\ncat > '{log}'\ncat > \"$out\" <<'EOF'\n<!doctype html><html><head><title>Search Results</title></head><body><article><h1>Search Results</h1><p>Results for the query are shown here in enough words for Readability.</p></article></body></html>\nEOF\nprintf '200\\ttext/html; charset=utf-8\\thttps://example.com/search\\n'\nexit 0\n",
+        log = log.display()
+    );
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.open(&[page.as_path()]);
+    d.frame();
+    assert_eq!(d.title(), "Search Page");
+    d.keys("m");
+    d.frame();
+    assert_eq!(d.title(), "Forms");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    d.keys("enter");
+    d.frame();
+    assert_eq!(d.title(), "site-search");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    // Edit the query text in a dialog.
+    d.keys("enter");
+    d.keys("type devices");
+    d.keys("enter");
+    // Toggle the checkbox.
+    d.keys("down\nenter");
+    // Choose Ukrainian from the select.
+    d.keys("down\nenter");
+    d.keys("down\nenter");
+    // Submit on the last row.
+    d.keys("down\nenter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Search Results");
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        "q=rustdevices&exact=1&lang=uk&token=abc"
+    );
+    // Back returns to the form with its values.
+    d.keys("z");
+    d.frame();
+    assert_eq!(d.title(), "Search Page");
+    let _ = fs::remove_dir_all(&h);
+}

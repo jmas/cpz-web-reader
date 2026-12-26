@@ -1,0 +1,13 @@
+Package: cpz-web-reader
+Version: 0.1.0
+Architecture: arm64
+Maintainer: Olex Maslakov <90701+jmas@users.noreply.github.com>
+Homepage: https://github.com/jmas/cpz-web-reader
+Depends: curl
+Section: APPLaunch
+Priority: optional
+Description: Web Reader for the CardputerZero
+ Reads web pages as clean text on the CardputerZero panel. Fetches pages
+ with browser headers, extracts the main article with Readability, renders
+ headings, text, lists, quotes, code and links, saves file links to
+ Downloads, and lets the user fill and submit simple HTML forms.

@@ -1,0 +1,107 @@
+# cpz-web-reader
+
+Web Reader for the **M5Stack CardputerZero**, written in Rust on **Gh0st SDK
+v1**. It fetches web pages with `curl` using normal browser headers, extracts
+the main article with Firefox Readability (`dom_smoothie`, on the device),
+renders the text in the OS palette, saves file links to Downloads and lets
+you fill and submit simple HTML forms.
+
+![Web Reader reading an article](store/article.png)
+![Links](store/links.png)
+![Downloads](store/downloads.png)
+![Forms](store/form.png)
+
+## What it does
+
+- Enter an address. It adds `https://` when the scheme is missing and only
+  fetches `http` and `https`.
+- Readability keeps the article and drops scripts, navigation, infoboxes,
+  table-of-contents blocks, edit links and citation marks. Headings keep
+  their levels, followed by paragraphs, lists, quotes, code and links.
+- Browser-like requests: desktop User-Agent, `Accept`, `Accept-Language`,
+  `Upgrade-Insecure-Requests`, `Sec-Fetch-*`, referer on links and a cookie
+  jar in `~/.cache/cpz-web-reader/cookies.txt`.
+- Back and Forward history, Start page and Reload, in the menu and on
+  Left/Right (`z`/`c`).
+- Links lists every link. File links download to `~/Downloads`; binary
+  responses to page links are saved there too. Downloads lists the folder,
+  newest first, and Enter opens a file in its app.
+- Forms lists every HTML form. Text, password and textarea fields open a
+  dialog; checkboxes toggle; selects and radio groups open a picker; hidden
+  fields are kept; the last row submits the form (GET in the query, POST as
+  `application/x-www-form-urlencoded` through curl's stdin). File uploads
+  and JavaScript submissions are not supported.
+- Local `.html`, `.htm`, `.xhtml`, `.md` and text files open without a
+  network fetch.
+
+## Keys
+
+| Key | Does |
+|---|---|
+| Enter | Open Address on start/error; open a link, form, field or file |
+| Left, Right (z, c) | Back and Forward through pages |
+| Up, Down | Scroll the article; move in lists |
+| Fn+L, Fn+M | A screen up or down |
+| Fn+K, Fn+N | Top or bottom of the article |
+| Esc | Back to the article, the previous page, or the start screen |
+| 5, 6, 7 | Links or Article, Saved or Reload, Address |
+| 8 | Menu: Open address, Back, Forward, Reload, Start page, Downloads, Links, Article, Forms, Submit form |
+
+## Build
+
+Rust 1.98 or newer, as SDK v1 asks:
+
+```sh
+rustup target add aarch64-unknown-linux-musl
+cargo build --release --target aarch64-unknown-linux-musl
+./build-deb.sh
+sudo apt install ./cpz-web-reader_0.1.0_arm64.deb
+```
+
+The package installs the app, its desktop entry, the icon and the licences
+in `/usr/share/doc/cpz-web-reader/`. It depends on `curl` and asks for the
+`network` permission in its desktop entry.
+
+The mockups double as a design-lint test:
+
+```sh
+cargo run --example mockups   # writes mockups/cpz-web-reader/*.png
+```
+
+## Builds and releases
+
+`.github/workflows/ci.yml` runs on every push to `main`, every pull request
+and on demand. It formats, lints, tests, builds the static arm64 binary,
+packages the `.deb` and uploads it as the `cpz-web-reader-arm64-deb`
+artifact.
+
+`.github/workflows/release.yml` runs on a `v*` tag or by manual dispatch. It
+checks the version in `Cargo.toml`, `DEBIAN/control` and `app-builder.json`,
+runs the tests, builds and packages the `.deb`, writes `SHA256SUMS` and
+creates the GitHub Release with both assets.
+
+Cut a release from clean `main` with:
+
+```sh
+python3 scripts/release.py 0.1.1 --push
+```
+
+A `-suffix` tag such as `v0.1.0-dev.1` is a prerelease.
+
+## Publishing to the store
+
+The store listing uses `app-builder.json` and the `.deb` from the release
+workflow:
+
+```sh
+czdev publish --deb cpz-web-reader_0.1.0_arm64.deb
+```
+
+The first release of a new app is reviewed manually with a short video of
+the app launching, operating and exiting on a real CardputerZero.
+
+## Licences
+
+The app is MIT. The Gh0st SDK fonts, icons and code are covered by
+`gh0st-app-NOTICES.txt`. Readability extraction uses `dom_smoothie` (MIT),
+see `dom_smoothie-LICENSE.txt`.

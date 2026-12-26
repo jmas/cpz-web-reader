@@ -1,0 +1,515 @@
+//! Lays a document out into rows of styled text for a panel width.
+
+use crate::markdown::{Block, Doc, Inline};
+use gh0st_app::gfx::font::Font;
+use gh0st_app::gfx::theme::Theme;
+use gh0st_app::gfx::{Canvas, Color, Rect};
+
+#[derive(Clone)]
+pub struct Run {
+    pub x: i32,
+    pub text: String,
+    pub font: Font,
+    pub color: Color,
+    pub link: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Text,
+    Code,
+    Rule,
+    Gap,
+}
+
+#[derive(Clone)]
+pub struct Line {
+    pub runs: Vec<Run>,
+    pub h: i32,
+    pub bar: bool,
+    pub kind: Kind,
+}
+
+pub struct Layout {
+    pub lines: Vec<Line>,
+    pub height: i32,
+}
+
+#[derive(Clone)]
+struct Part {
+    text: String,
+    font: Font,
+    color: Color,
+    link: bool,
+}
+
+struct Word {
+    parts: Vec<Part>,
+}
+
+struct Prefix {
+    text: String,
+    font: Font,
+    color: Color,
+    width: i32,
+}
+
+enum Mode {
+    Paragraph,
+    Heading(u8),
+    Quote,
+}
+
+pub fn layout(doc: &Doc, t: &Theme, width: i32) -> Layout {
+    let width = width.max(40);
+    let mut lines: Vec<Line> = Vec::new();
+    let mut prev_list = false;
+    let mut first = true;
+    for block in &doc.blocks {
+        let is_list_item = matches!(block, Block::ListItem { .. });
+        let gap = if first {
+            0
+        } else if is_list_item && prev_list {
+            2
+        } else {
+            t.m.block_gap.max(4)
+        };
+        if gap > 0 {
+            lines.push(gap_line(gap));
+        }
+        first = false;
+        prev_list = is_list_item;
+        match block {
+            Block::Heading { level, spans } => {
+                let font = if *level == 1 {
+                    t.f.title
+                } else {
+                    t.f.body_bold
+                };
+                let h = if *level == 1 { t.m.head_h } else { t.m.text_h };
+                let words = words(spans, t, Mode::Heading(*level), None);
+                let mut ls = flow(words, font, h, 0, 0, width, false, Kind::Text, None, t);
+                lines.append(&mut ls);
+            }
+            Block::Paragraph(spans) => {
+                let words = words(spans, t, Mode::Paragraph, None);
+                let mut ls = flow(
+                    words,
+                    t.f.body,
+                    t.m.text_h,
+                    0,
+                    0,
+                    width,
+                    false,
+                    Kind::Text,
+                    None,
+                    t,
+                );
+                lines.append(&mut ls);
+            }
+            Block::Quote(spans) => {
+                let quote_color = t.c.soft();
+                let words = words(spans, t, Mode::Quote, Some(quote_color));
+                let mut ls = flow(
+                    words,
+                    t.f.body,
+                    t.m.text_h,
+                    7,
+                    7,
+                    width,
+                    true,
+                    Kind::Text,
+                    None,
+                    t,
+                );
+                lines.append(&mut ls);
+            }
+            Block::ListItem {
+                marker,
+                depth,
+                spans,
+            } => {
+                let prefix = Prefix {
+                    text: marker.clone(),
+                    font: t.f.body_bold,
+                    color: t.c.accent,
+                    width: t.f.body_bold.measure(marker),
+                };
+                let indent = 4 + i32::from(*depth) * 10;
+                let cont = indent + prefix.width + 4;
+                let words = words(spans, t, Mode::Paragraph, None);
+                let mut ls = flow(
+                    words,
+                    t.f.body,
+                    t.m.text_h,
+                    indent,
+                    cont,
+                    width,
+                    false,
+                    Kind::Text,
+                    Some(prefix),
+                    t,
+                );
+                lines.append(&mut ls);
+            }
+            Block::Code(text) => {
+                let code_w = width.saturating_sub(8).max(20);
+                for raw in text.split('\n') {
+                    let line = raw.trim_end_matches('\r').trim_end();
+                    if line.trim().is_empty() {
+                        lines.push(gap_line((t.m.note_h / 2).max(6)));
+                        continue;
+                    }
+                    for chunk in t.f.mono.wrap_chars(line, code_w) {
+                        lines.push(Line {
+                            runs: vec![Run {
+                                x: 4,
+                                text: chunk,
+                                font: t.f.mono,
+                                color: t.c.fg,
+                                link: false,
+                            }],
+                            h: t.m.note_h,
+                            bar: false,
+                            kind: Kind::Code,
+                        });
+                    }
+                }
+            }
+            Block::Rule => {
+                lines.push(Line {
+                    runs: Vec::new(),
+                    h: 10,
+                    bar: false,
+                    kind: Kind::Rule,
+                });
+            }
+        }
+    }
+    if lines.is_empty() {
+        lines.push(gap_line(t.m.note_h));
+    }
+    let height: i32 = lines.iter().map(|l| l.h).sum();
+    Layout { lines, height }
+}
+
+fn gap_line(h: i32) -> Line {
+    Line {
+        runs: Vec::new(),
+        h,
+        bar: false,
+        kind: Kind::Gap,
+    }
+}
+
+fn words(spans: &[Inline], t: &Theme, mode: Mode, base_color: Option<Color>) -> Vec<Word> {
+    let mut out: Vec<Word> = Vec::new();
+    let mut cur: Vec<Part> = Vec::new();
+    for sp in spans {
+        let (font, color) = style_for(&sp.style, t, &mode, base_color);
+        let mut buf = String::new();
+        for ch in sp.text.chars() {
+            if ch.is_whitespace() {
+                if !buf.is_empty() {
+                    cur.push(Part {
+                        text: std::mem::take(&mut buf),
+                        font,
+                        color,
+                        link: sp.style.link.is_some(),
+                    });
+                }
+                if !cur.is_empty() {
+                    out.push(Word {
+                        parts: std::mem::take(&mut cur),
+                    });
+                }
+            } else {
+                buf.push(ch);
+            }
+        }
+        if !buf.is_empty() {
+            cur.push(Part {
+                text: buf,
+                font,
+                color,
+                link: sp.style.link.is_some(),
+            });
+        }
+    }
+    if !cur.is_empty() {
+        out.push(Word { parts: cur });
+    }
+    out
+}
+
+fn style_for(
+    style: &crate::markdown::Style,
+    t: &Theme,
+    mode: &Mode,
+    base_color: Option<Color>,
+) -> (Font, Color) {
+    match mode {
+        Mode::Heading(level) => {
+            let font = if *level <= 2 {
+                t.f.title
+            } else {
+                t.f.body_bold
+            };
+            let color = if style.link.is_some() {
+                t.c.accent
+            } else {
+                t.c.fg
+            };
+            (font, color)
+        }
+        Mode::Quote => {
+            let color = if style.link.is_some() {
+                t.c.accent
+            } else {
+                base_color.unwrap_or(t.c.soft())
+            };
+            let font = if style.bold { t.f.body_bold } else { t.f.body };
+            (font, color)
+        }
+        Mode::Paragraph => {
+            if style.code {
+                (t.f.mono, t.c.info)
+            } else {
+                let font = if style.bold { t.f.body_bold } else { t.f.body };
+                let color = if style.link.is_some() {
+                    t.c.accent
+                } else {
+                    base_color.unwrap_or(t.c.fg)
+                };
+                (font, color)
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flow(
+    words: Vec<Word>,
+    primary: Font,
+    line_h: i32,
+    first_x: i32,
+    cont_x: i32,
+    right: i32,
+    bar: bool,
+    kind: Kind,
+    prefix: Option<Prefix>,
+    t: &Theme,
+) -> Vec<Line> {
+    let mut lines: Vec<Line> = Vec::new();
+    let mut runs: Vec<Run> = Vec::new();
+    let mut x = first_x;
+    let mut has_word = false;
+    let mut is_first = true;
+    let space_w = primary.measure(" ");
+    let prefix_gap = 4;
+
+    let start_line =
+        |runs: &mut Vec<Run>, x: &mut i32, has_word: &mut bool, is_first: &mut bool| {
+            runs.clear();
+            *has_word = false;
+            if *is_first {
+                *x = first_x;
+                if let Some(p) = &prefix {
+                    runs.push(Run {
+                        x: *x,
+                        text: p.text.clone(),
+                        font: p.font,
+                        color: p.color,
+                        link: false,
+                    });
+                    *x += p.width + prefix_gap;
+                }
+            } else {
+                *x = cont_x.max(first_x);
+            }
+        };
+    start_line(&mut runs, &mut x, &mut has_word, &mut is_first);
+
+    for word in words {
+        let word_w: i32 = word.parts.iter().map(|p| p.font.measure(&p.text)).sum();
+        if has_word && x + space_w + word_w > right {
+            lines.push(Line {
+                runs: std::mem::take(&mut runs),
+                h: line_h,
+                bar,
+                kind,
+            });
+            is_first = false;
+            start_line(&mut runs, &mut x, &mut has_word, &mut is_first);
+        }
+        if word_w <= right - x {
+            if has_word {
+                runs.push(Run {
+                    x,
+                    text: " ".to_string(),
+                    font: primary,
+                    color: t.c.fg,
+                    link: false,
+                });
+                x += space_w;
+            }
+            for part in word.parts {
+                let w = part.font.measure(&part.text);
+                runs.push(Run {
+                    x,
+                    text: part.text,
+                    font: part.font,
+                    color: part.color,
+                    link: part.link,
+                });
+                x += w;
+            }
+            has_word = true;
+        } else {
+            if has_word {
+                lines.push(Line {
+                    runs: std::mem::take(&mut runs),
+                    h: line_h,
+                    bar,
+                    kind,
+                });
+                is_first = false;
+                start_line(&mut runs, &mut x, &mut has_word, &mut is_first);
+            }
+            for part in word.parts {
+                let mut buf = String::new();
+                let mut buf_x = x;
+                for ch in part.text.chars() {
+                    let mut one = [0u8; 4];
+                    let s = ch.encode_utf8(&mut one);
+                    let cw = part.font.measure(s);
+                    if has_word && x + cw > right {
+                        if !buf.is_empty() {
+                            runs.push(Run {
+                                x: buf_x,
+                                text: std::mem::take(&mut buf),
+                                font: part.font,
+                                color: part.color,
+                                link: part.link,
+                            });
+                        }
+                        lines.push(Line {
+                            runs: std::mem::take(&mut runs),
+                            h: line_h,
+                            bar,
+                            kind,
+                        });
+                        is_first = false;
+                        start_line(&mut runs, &mut x, &mut has_word, &mut is_first);
+                    }
+                    if buf.is_empty() {
+                        buf_x = x;
+                    }
+                    buf.push(ch);
+                    x += cw;
+                    has_word = true;
+                }
+                if !buf.is_empty() {
+                    runs.push(Run {
+                        x: buf_x,
+                        text: buf,
+                        font: part.font,
+                        color: part.color,
+                        link: part.link,
+                    });
+                }
+            }
+        }
+    }
+    if has_word || !runs.is_empty() || is_first {
+        lines.push(Line {
+            runs,
+            h: line_h,
+            bar,
+            kind,
+        });
+    }
+    lines
+}
+
+/// First row to show when `first` would scroll `lines` past its end.
+pub fn clamp_first(lines: &[Line], height: i32, first: usize) -> usize {
+    let height = height.max(1);
+    let total: i32 = lines.iter().map(|l| l.h).sum();
+    if total <= height {
+        return 0;
+    }
+    let mut taken = 0i32;
+    let mut i = lines.len();
+    while i > 0 && taken + lines[i - 1].h <= height {
+        i -= 1;
+        taken += lines[i].h;
+    }
+    first.min(i)
+}
+
+/// How many rows fit from `first` down.
+pub fn rows_on_screen(lines: &[Line], first: usize, height: i32) -> usize {
+    let mut used = 0i32;
+    let mut n = 0usize;
+    for line in lines.iter().skip(first) {
+        if used + line.h > height {
+            break;
+        }
+        used += line.h;
+        n += 1;
+    }
+    n.max(1)
+}
+
+/// Draws the rows of a layout in `r`. `x` is the text column's left edge.
+#[allow(clippy::too_many_arguments)]
+pub fn draw(
+    c: &mut Canvas,
+    t: &Theme,
+    lines: &[Line],
+    first: usize,
+    x: i32,
+    r: Rect,
+    scrollbar: bool,
+) -> usize {
+    let mut y = r.y;
+    let mut drawn = 0usize;
+    for line in lines.iter().skip(first) {
+        if y + line.h > r.y + r.h + 1 {
+            break;
+        }
+        match line.kind {
+            Kind::Gap => {}
+            Kind::Rule => {
+                c.hline(x, x + r.w, y + line.h / 2, t.c.border);
+            }
+            Kind::Text | Kind::Code => {
+                if line.bar {
+                    c.fill(Rect::new(x + 1, y + 2, 2, (line.h - 4).max(2)), t.c.muted);
+                }
+                for run in &line.runs {
+                    let base = y + (line.h + run.font.cap()) / 2;
+                    let sx = x + run.x;
+                    let end = run.font.draw(c, sx, base, &run.text, run.color);
+                    if run.link {
+                        c.hline(sx, end, base + 2, run.color);
+                    }
+                }
+            }
+        }
+        y += line.h;
+        drawn += 1;
+    }
+    if scrollbar && drawn > 0 && lines.len() > drawn {
+        gh0st_app::gfx::widgets::scrollbar(
+            c,
+            t,
+            Rect::new(x, r.y, r.w, r.h),
+            first,
+            drawn,
+            lines.len(),
+        );
+    }
+    drawn
+}
