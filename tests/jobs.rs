@@ -1262,7 +1262,11 @@ fn language_setting_changes_the_accept_language_header() {
     let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
     d.frame();
     d.keys("ctrl+l");
-    assert_eq!(d.toast(), Some("Language: Ukrainian"));
+    assert_eq!(d.dialog().map(|x| x.0), Some("Language header"));
+    d.keys(&"backspace\n".repeat(80));
+    d.keys("type de-DE,de;q=0.9,en;q=0.8");
+    d.keys("enter");
+    assert_eq!(d.toast(), Some("Language header saved"));
     d.keys("enter");
     d.keys("type example.com/lang");
     d.keys("enter");
@@ -1271,7 +1275,7 @@ fn language_setting_changes_the_accept_language_header() {
     assert_eq!(d.title(), "Language Page");
     let args = fs::read_to_string(&log).unwrap();
     assert!(
-        args.contains("Accept-Language: uk-UA,uk;q=0.9,en-US;q=0.8,en;q=0.7"),
+        args.contains("Accept-Language: de-DE,de;q=0.9,en;q=0.8"),
         "{args}"
     );
     let _ = fs::remove_dir_all(&h);

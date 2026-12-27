@@ -26,9 +26,9 @@ you fill and submit simple HTML forms.
   page instead.
 - Browser-like requests: desktop User-Agent, `Accept`, `Accept-Language`,
   `Upgrade-Insecure-Requests`, `Sec-Fetch-*`, referer on links and a cookie
-  jar in `~/.cache/cpz-web-reader/cookies.txt`. The `Language` menu row
-  (or `Ctrl+L`) switches `Accept-Language` between English and Ukrainian,
-  and the choice is kept.
+  jar in `~/.cache/cpz-web-reader/cookies.txt`. The `Language header`
+  menu row (or `Ctrl+L`) edits the whole `Accept-Language` value, for
+  example `uk-UA,uk;q=0.9,en;q=0.8`, and keeps it.
 - Back and Forward history, Start page and Reload, in the menu and on
   Left/Right (`z`/`c`). Back and Forward return to the reading position on
   that page. Opening a page from Start keeps Start in history; the Start
@@ -110,8 +110,8 @@ you fill and submit simple HTML forms.
 | 4 | Forms on an article; Remove in Bookmarks; Clear in History; Cancel or Delete in Downloads |
 | 5, 6, 7 | Links or Page, Saved or Reload, Address |
 | y | Copy page text to the clipboard |
-| Ctrl+L | Switch the Accept-Language header between English and Ukrainian |
-| 8 | Menu: Open address, Open file, Save page, Copy URL, Copy page text, Language, Open clipboard URL, Back, Forward, Reload, Start page, Bookmark, Bookmarks, History, Clear history, Remove from history, Downloads, Delete download, Open Downloads folder, Cancel download, Clear cache, Links, Images, Videos, Forms, Find in page, Next link |
+| Ctrl+L | Edit the Accept-Language header |
+| 8 | Menu: Open address, Open file, Save page, Copy URL, Copy page text, Language header, Open clipboard URL, Back, Forward, Reload, Start page, Bookmark, Bookmarks, History, Clear history, Remove from history, Downloads, Delete download, Open Downloads folder, Cancel download, Clear cache, Links, Images, Videos, Forms, Find in page, Next link |
 
 ## Build
 
