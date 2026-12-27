@@ -1731,7 +1731,7 @@ impl WebReader {
     }
 
     fn ask_language(&mut self, cx: &mut Cx) {
-        let d = Dialog::text("Language header", "uk-UA,uk;q=0.9,en;q=0.8")
+        let d = Dialog::text("Accept Language", "uk-UA,uk;q=0.9,en;q=0.8")
             .value(&self.language)
             .yes("save");
         cx.ask(ASK_LANGUAGE, d);
@@ -2943,7 +2943,7 @@ impl Page for WebReader {
                 ),
         );
         c.add(
-            Command::action(CMD_LANGUAGE, "Language header")
+            Command::action(CMD_LANGUAGE, "Accept Language")
                 .keys("Ctrl+l")
                 .opens(),
         );
@@ -3319,7 +3319,7 @@ impl Page for WebReader {
                         || value.chars().count() > 200
                         || value.chars().any(char::is_control);
                     if invalid {
-                        let d = Dialog::text("Language header", "uk-UA,uk;q=0.9,en;q=0.8")
+                        let d = Dialog::text("Accept Language", "uk-UA,uk;q=0.9,en;q=0.8")
                             .value(&value)
                             .error("Enter a language, e.g. uk-UA,uk;q=0.9")
                             .yes("save");
@@ -3327,7 +3327,7 @@ impl Page for WebReader {
                     } else {
                         self.language = value.clone();
                         cx.settings().set_str(KEY_LANGUAGE, &value);
-                        cx.toast("Language header saved");
+                        cx.toast("Accept Language saved");
                     }
                 }
             }

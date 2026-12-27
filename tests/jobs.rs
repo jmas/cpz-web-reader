@@ -1254,7 +1254,7 @@ fn language_setting_changes_the_accept_language_header() {
     let log = h.join("args.txt");
     let curl = h.join("fake-lang-curl");
     let script = format!(
-        "#!/bin/sh\nout=''\nlast=''\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = '-o' ]; then out=\"$a\"; fi\n  printf '%s\\n' \"$a\" >> '{log}'\n  prev=\"$a\"\n  last=\"$a\"\ndone\ncat > \"$out\" <<'EOF'\n<!doctype html><html><head><title>Language Page</title></head><body><article><h1>Language Page</h1><p>Enough readable text for the language header test page.</p></article></body></html>\nEOF\nprintf '200\\ttext/html; charset=utf-8\\thttps://example.com/lang\\n'\nexit 0\n",
+        "#!/bin/sh\nout=''\nlast=''\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = '-o' ]; then out=\"$a\"; fi\n  printf '%s\\n' \"$a\" >> '{log}'\n  prev=\"$a\"\n  last=\"$a\"\ndone\ncat > \"$out\" <<'EOF'\n<!doctype html><html><head><title>Language Page</title></head><body><article><h1>Language Page</h1><p>Enough readable text for the Accept Language test page.</p></article></body></html>\nEOF\nprintf '200\\ttext/html; charset=utf-8\\thttps://example.com/lang\\n'\nexit 0\n",
         log = log.display()
     );
     fs::write(&curl, script).unwrap();
@@ -1262,11 +1262,11 @@ fn language_setting_changes_the_accept_language_header() {
     let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
     d.frame();
     d.keys("ctrl+l");
-    assert_eq!(d.dialog().map(|x| x.0), Some("Language header"));
+    assert_eq!(d.dialog().map(|x| x.0), Some("Accept Language"));
     d.keys(&"backspace\n".repeat(80));
     d.keys("type de-DE,de;q=0.9,en;q=0.8");
     d.keys("enter");
-    assert_eq!(d.toast(), Some("Language header saved"));
+    assert_eq!(d.toast(), Some("Accept Language saved"));
     d.keys("enter");
     d.keys("type example.com/lang");
     d.keys("enter");
