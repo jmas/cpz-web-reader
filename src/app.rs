@@ -48,7 +48,7 @@ const CMD_ZOOM_OUT: u32 = 39;
 const CMD_ZOOM_FIT: u32 = 40;
 
 /// Zoom steps relative to the fitted size.
-const ZOOMS: [f32; 4] = [1.0, 2.0, 3.0, 4.0];
+const ZOOMS: [f32; 8] = [1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0];
 const PAN_STEP: i32 = 32;
 const CMD_SCROLL_UP: u32 = 20;
 const CMD_SCROLL_DOWN: u32 = 21;
@@ -2204,16 +2204,17 @@ impl Page for WebReader {
             );
         }
         if matches!(self.view, View::Image) {
-            c.add(
-                Command::action(CMD_IMAGE_PREV, "Previous image")
-                    .keys("left")
-                    .enabled(self.can_prev_image()),
-            );
-            c.add(
-                Command::action(CMD_IMAGE_NEXT, "Next image")
-                    .keys("right")
-                    .enabled(self.can_next_image()),
-            );
+            let zoomed = self.image_zoom > 0;
+            let mut prev =
+                Command::action(CMD_IMAGE_PREV, "Previous image").enabled(self.can_prev_image());
+            let mut next =
+                Command::action(CMD_IMAGE_NEXT, "Next image").enabled(self.can_next_image());
+            if !zoomed {
+                prev = prev.keys("left");
+                next = next.keys("right");
+            }
+            c.add(prev);
+            c.add(next);
             c.add(
                 Command::action(CMD_ZOOM_IN, "Zoom in")
                     .keys("2")
@@ -2423,15 +2424,20 @@ impl Page for WebReader {
                     self.start_image(i, cx);
                 }
             }
-            View::Image => match key {
-                Key::Left => self.step_image(-1, cx),
-                Key::Right => self.step_image(1, cx),
-                Key::Up => self.pan_by(0, PAN_STEP),
-                Key::Down => self.pan_by(0, -PAN_STEP),
-                Key::Char('q') => self.pan_by(PAN_STEP, 0),
-                Key::Char('e') => self.pan_by(-PAN_STEP, 0),
-                _ => {}
-            },
+            View::Image => {
+                let zoomed = self.image_zoom > 0;
+                match key {
+                    Key::Left if zoomed => self.pan_by(PAN_STEP, 0),
+                    Key::Right if zoomed => self.pan_by(-PAN_STEP, 0),
+                    Key::Left => self.step_image(-1, cx),
+                    Key::Right => self.step_image(1, cx),
+                    Key::Up => self.pan_by(0, PAN_STEP),
+                    Key::Down => self.pan_by(0, -PAN_STEP),
+                    Key::Char('q') => self.pan_by(PAN_STEP, 0),
+                    Key::Char('e') => self.pan_by(-PAN_STEP, 0),
+                    _ => {}
+                }
+            }
             View::Downloads => {
                 self.dl_list.set_len(self.downloads.len());
                 if let Some(Action::Open(i)) = self.dl_list.key(key) {

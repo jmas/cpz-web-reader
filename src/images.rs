@@ -139,9 +139,7 @@ pub fn decode_image(bytes: &[u8], max_w: i32, max_h: i32) -> Result<Image, Strin
 fn fit_dims(w: u32, h: u32, max_w: i32, max_h: i32) -> (u32, u32) {
     let w = w.max(1);
     let h = h.max(1);
-    let scale = (max_w as f64 / w as f64)
-        .min(max_h as f64 / h as f64)
-        .min(1.0);
+    let scale = (max_w as f64 / w as f64).min(max_h as f64 / h as f64);
     let tw = ((w as f64 * scale).round() as u32).clamp(1, max_w as u32);
     let th = ((h as f64 * scale).round() as u32).clamp(1, max_h as u32);
     (tw, th)
