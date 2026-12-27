@@ -2991,12 +2991,11 @@ impl Page for WebReader {
         c.add(Command::action(CMD_HISTORY, "History").keys("h").opens());
         c.add(
             Command::action(CMD_CLEAR_HISTORY, "Clear history")
-                .keys("x")
                 .enabled(matches!(self.view, View::History) && !self.history_log.is_empty()),
         );
         c.add(
             Command::action(CMD_DELETE_DOWNLOAD, "Delete download")
-                .keys("x")
+                .keys("del")
                 .enabled(
                     matches!(self.view, View::Downloads)
                         && !self.downloads.is_empty()

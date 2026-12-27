@@ -46,8 +46,8 @@ you fill and submit simple HTML forms.
   app; a moving progress bar shows loading and saving, with a percentage
   when `Content-Length` is known, and the download label shows bytes saved.
   `Ctrl+c` or Cancel on key 4 stops a running download, `Ctrl+o` opens the
-  folder in Files, and `x` or Delete
-  on key 4 removes the selected file after a hold-to-confirm dialog. A
+  folder in Files, and Delete (`Fn+Bksp`) or the Delete chip on key 4 removes
+  the selected file after a hold-to-confirm dialog. A
   duplicate name is saved with a numbered suffix and the toast explains it.
 - Forms lists every HTML form and is on the article's main bar on key 4.
   Text, password and textarea fields open a dialog; checkboxes toggle;
@@ -58,7 +58,9 @@ you fill and submit simple HTML forms.
 - Bookmarks (`k` adds or removes the current page, `j` opens the list) and
   browser History (`h`) are kept in `~/.local/share/cpz-web-reader/`. The
   newest 200 pages stay in history, one per URL. Enter opens a row; in
-  Bookmarks `k` removes the selected one. The start screen has chips for
+  Bookmarks `k` removes the selected one. In History, Delete (`Fn+Bksp`)
+  removes the selected row and Clear on key 4 clears the whole list after
+  confirmation. The start screen has chips for
   Bookmarks (`5`), Saved (`6`) and History (`7`), so saved pages open
   before typing an address.
 - Open file (`o`) asks Files for a page or text file and loads it into the

@@ -539,7 +539,7 @@ fn clears_history_after_confirmation() {
     d.frame();
     assert_eq!(d.title(), "History");
     assert!(d.lint().is_empty(), "{:?}", d.lint());
-    d.keys("x");
+    d.keys("4");
     d.frame();
     assert_eq!(d.dialog().map(|x| x.0), Some("Clear history?"));
     d.keys("enter");
@@ -571,7 +571,7 @@ fn deletes_a_download_after_holding_to_confirm() {
     d.frame();
     assert_eq!(d.title(), "Downloads");
     assert!(d.lint().is_empty(), "{:?}", d.lint());
-    d.keys("x");
+    d.keys("delete");
     d.frame();
     assert_eq!(d.dialog().map(|x| x.0), Some("Delete download?"));
     d.keys("enter");
@@ -1047,7 +1047,7 @@ fn start_and_bookmarks_return_to_start_and_clearing_history_resets_navigation() 
     d.keys("h");
     d.frame();
     assert_eq!(d.title(), "History");
-    d.keys("x");
+    d.keys("4");
     d.frame();
     assert_eq!(d.dialog().map(|x| x.0), Some("Clear history?"));
     d.keys("enter");
@@ -1212,5 +1212,37 @@ fn a_card_image_opens_in_the_viewer_with_its_article_link() {
     d.jobs(3000);
     d.frame();
     assert_eq!(d.title(), "Card Article");
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn history_arrows_move_selection_without_clearing() {
+    let _one = ONE.lock().unwrap();
+    let h = home("history-arrows");
+    let data = h.join(".local/share/cpz-web-reader");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(
+        data.join("history.txt"),
+        "https://example.com/a\tPage A\nhttps://example.com/b\tPage B\n",
+    )
+    .unwrap();
+    let curl = h.join("fake-history-arrow-curl");
+    let script = "#!/bin/sh\nout=''\nlast=''\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = '-o' ]; then out=\"$a\"; fi\n  prev=\"$a\"\n  last=\"$a\"\ndone\ncase \"$last\" in\n  */b) title='Page B';;\n  *) title='Page A';;\nesac\ncat > \"$out\" <<EOF\n<!doctype html><html><head><title>$title</title></head><body><article><h1>$title</h1><p>Enough readable text for the history arrow test page.</p></article></body></html>\nEOF\nprintf '200\\ttext/html; charset=utf-8\\t%s\\n' \"$last\"\nexit 0\n";
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.frame();
+    d.keys("h");
+    d.frame();
+    assert_eq!(d.title(), "History");
+    // x is the Down arrow here; it moves to the second row, not Clear history.
+    d.keys("x");
+    d.frame();
+    assert_eq!(d.dialog(), None);
+    assert_eq!(d.title(), "History");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Page B");
     let _ = fs::remove_dir_all(&h);
 }
