@@ -14,7 +14,8 @@ you fill and submit simple HTML forms.
 ## What it does
 
 - Enter an address. It adds `https://` when the scheme is missing and only
-  fetches `http` and `https`.
+  fetches `http` and `https`. Address starts empty on the start screen;
+  past URLs are in History.
 - Readability keeps the article and drops scripts, navigation, infoboxes,
   table-of-contents blocks, edit links and citation marks. Headings keep
   their levels, followed by paragraphs, lists, quotes, code and links.

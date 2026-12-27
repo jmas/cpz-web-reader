@@ -640,9 +640,12 @@ impl WebReader {
     }
 
     fn ask_address(&mut self, cx: &mut Cx) {
-        let d = Dialog::text("Address", "example.com")
-            .value(&self.address)
-            .yes("open");
+        let mut d = Dialog::text("Address", "example.com").yes("open");
+        if !matches!(self.view, View::Start)
+            && (self.article.is_some() || matches!(self.view, View::Error(_)))
+        {
+            d = d.value(&self.address);
+        }
         cx.ask(ASK_ADDRESS, d);
     }
 

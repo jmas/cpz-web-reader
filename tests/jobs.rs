@@ -293,3 +293,37 @@ fn bookmarks_and_history_survive_restart() {
     assert_eq!(d.toast(), Some("Bookmark removed"));
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn start_address_is_empty_even_after_a_page_was_opened() {
+    let _one = ONE.lock().unwrap();
+    let h = home("start-address");
+    let log = h.join("args.txt");
+    let curl = h.join("fake-log-curl");
+    let script = format!(
+        "#!/bin/sh\nout=''\nlast=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = '-o' ]; then out=\"$a\"; fi\n  prev=\"$a\"\n  last=\"$a\"\ndone\nprintf '%s\\n' \"$last\" >> '{log}'\ncat > \"$out\" <<'EOF'\n<!doctype html><html><head><title>Example Article</title></head><body><article><h1>Example Article</h1><p>Enough text for the article reader to keep this page.</p></article></body></html>\nEOF\nprintf '200\\ttext/html; charset=utf-8\\thttps://example.com/page\\n'\nexit 0\n",
+        log = log.display()
+    );
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.frame();
+    d.keys("enter");
+    d.keys("type example.com/one");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Example Article");
+    // Start page has no page open; Address starts empty, not with /one.
+    d.keys("b");
+    d.frame();
+    assert_eq!(d.title(), "Web Reader");
+    d.keys("enter");
+    d.keys("type example.com/two");
+    d.keys("enter");
+    d.jobs(3000);
+    let args = fs::read_to_string(&log).unwrap();
+    let urls: Vec<&str> = args.lines().filter(|l| l.starts_with("https://")).collect();
+    assert_eq!(urls, ["https://example.com/one", "https://example.com/two"]);
+    let _ = fs::remove_dir_all(&h);
+}
