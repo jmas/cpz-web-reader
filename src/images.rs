@@ -17,12 +17,7 @@ impl ImageRef {
         if !self.alt.trim().is_empty() {
             return self.alt.trim().to_string();
         }
-        let path = self.url.split(['?', '#']).next().unwrap_or(&self.url);
-        path.rsplit('/')
-            .next()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Image")
-            .to_string()
+        self.url.clone()
     }
 }
 
@@ -36,11 +31,18 @@ pub fn extract_images(html: &str, base: Option<&str>) -> Vec<ImageRef> {
     .remove();
     let mut out: Vec<ImageRef> = Vec::new();
     for node in doc.select("img").nodes() {
-        let src = ["src", "data-src", "data-original"]
-            .iter()
-            .find_map(|a| node.attr(a))
-            .map(|s| s.trim().to_string())
-            .unwrap_or_default();
+        let src = [
+            "src",
+            "data-src",
+            "data-lazy-src",
+            "data-original",
+            "data-lazy",
+            "data-url",
+        ]
+        .iter()
+        .find_map(|a| node.attr(a))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
         if src.is_empty()
             || src.starts_with("data:")
             || src.starts_with("blob:")
@@ -80,7 +82,7 @@ pub fn extract_images(html: &str, base: Option<&str>) -> Vec<ImageRef> {
             continue;
         }
         out.push(ImageRef { url, alt });
-        if out.len() >= 40 {
+        if out.len() >= 200 {
             break;
         }
     }
@@ -259,7 +261,7 @@ mod tests {
         assert_eq!(imgs[0].url, "https://example.com/img/photo.jpg");
         assert_eq!(imgs[0].label(), "A photo");
         assert_eq!(imgs[1].url, "https://example.com/images/chart.png");
-        assert_eq!(imgs[1].label(), "chart.png");
+        assert_eq!(imgs[1].label(), "https://example.com/images/chart.png");
     }
 
     #[test]
