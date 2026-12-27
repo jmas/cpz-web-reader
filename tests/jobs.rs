@@ -1163,8 +1163,12 @@ fn views_webp_and_opens_the_link_around_an_unsupported_image() {
     d.keys("esc");
     d.frame();
     assert_eq!(d.title(), "Pics");
-    // The unsupported image is still a link: its placeholder opens the page.
+    // The unsupported image opens an unavailable viewer with a Link button.
     d.keys("tab\ntab\nenter");
+    d.frame();
+    assert_eq!(d.title(), "Vector");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    d.keys("4");
     d.jobs(3000);
     d.frame();
     assert_eq!(d.title(), "Page Two");
@@ -1172,7 +1176,7 @@ fn views_webp_and_opens_the_link_around_an_unsupported_image() {
 }
 
 #[test]
-fn a_card_image_opens_its_article_link() {
+fn a_card_image_opens_in_the_viewer_with_its_article_link() {
     let _one = ONE.lock().unwrap();
     let h = home("card-link");
     let mut cards = String::new();
@@ -1200,6 +1204,11 @@ fn a_card_image_opens_its_article_link() {
     d.frame();
     assert_eq!(d.title(), "Home");
     d.keys("tab\nenter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Card title 1");
+    // The viewer opens first; Link on key 4 follows the wrapping article link.
+    d.keys("4");
     d.jobs(3000);
     d.frame();
     assert_eq!(d.title(), "Card Article");

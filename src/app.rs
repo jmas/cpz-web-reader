@@ -230,6 +230,8 @@ pub struct WebReader {
     image_title: String,
     image_index: usize,
     image_source: Option<PathBuf>,
+    image_link: Option<String>,
+    image_unlisted: bool,
     image_error: Option<String>,
     image_job: Option<ImageJob>,
     image_zoom: usize,
@@ -302,6 +304,8 @@ impl WebReader {
             image_title: String::new(),
             image_index: 0,
             image_source: None,
+            image_link: None,
+            image_unlisted: false,
             image_error: None,
             image_job: None,
             image_zoom: 0,
@@ -727,25 +731,21 @@ impl WebReader {
                     .as_ref()
                     .and_then(|a| a.images.iter().position(|i| i.url == url));
                 if let Some(idx) = found {
-                    let wrapped = link.or_else(|| {
-                        self.article
-                            .as_ref()
-                            .and_then(|a| a.images.get(idx))
-                            .and_then(|i| i.link.clone())
-                    });
-                    if let Some(target) = wrapped.filter(|target| target != &url) {
-                        // A thumbnail linked to a page follows that link;
-                        // a self-linked image opens in the viewer.
-                        self.begin_navigate(target, true, false, cx);
-                    } else {
-                        self.start_image(idx, cx);
-                    }
-                } else if let Some(link) = link {
-                    // Formats the viewer cannot decode are left out of the
-                    // image list, but a wrapping link still opens.
-                    self.begin_navigate(link, true, false, cx);
+                    self.start_image(idx, cx);
                 } else {
-                    cx.toast_tone(Tone::Warning, "This image isn't available.");
+                    let title = self
+                        .article
+                        .as_ref()
+                        .and_then(|a| a.doc.media.get(media))
+                        .map(|m| m.label.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "Image".into());
+                    self.clear_image();
+                    self.enter_view(View::Image);
+                    self.image_title = title;
+                    self.image_error = Some("This image isn't available.".into());
+                    self.image_link = link;
+                    self.image_unlisted = true;
                 }
             }
             MediaKind::Video => {
@@ -972,8 +972,11 @@ impl WebReader {
         }
         let temp = self.temp_path("img");
         let title = img.label();
+        let link = self.image_link_for(idx);
         self.enter_view(View::Image);
         self.show_image_loading(title.clone(), idx);
+        self.image_link = link;
+        self.image_unlisted = false;
         if let Some(bytes) = self.cache.get_image(&img.url)
             && fs::write(&temp, &bytes).is_ok()
         {
@@ -1432,6 +1435,8 @@ impl WebReader {
         }
         self.image = None;
         self.image_error = None;
+        self.image_link = None;
+        self.image_unlisted = false;
         self.image_zoom = 0;
         self.image_pan = (0, 0);
         self.image_drag = None;
@@ -1496,25 +1501,31 @@ impl WebReader {
     }
 
     fn can_prev_image(&self) -> bool {
-        matches!(self.view, View::Image) && self.image_index > 0
+        matches!(self.view, View::Image) && !self.image_unlisted && self.image_index > 0
     }
 
     fn can_next_image(&self) -> bool {
-        matches!(self.view, View::Image) && self.image_index + 1 < self.article_images()
+        matches!(self.view, View::Image)
+            && !self.image_unlisted
+            && self.image_index + 1 < self.article_images()
+    }
+
+    fn image_link_for(&self, idx: usize) -> Option<String> {
+        let a = self.article.as_ref()?;
+        let img = a.images.get(idx)?;
+        img.link.clone().or_else(|| {
+            a.doc
+                .media
+                .iter()
+                .find(|m| m.kind == MediaKind::Image && m.url == img.url)
+                .and_then(|m| m.link.clone())
+        })
     }
 
     fn current_image_link(&self) -> Option<String> {
         match &self.view {
-            View::Image => self
-                .article
-                .as_ref()
-                .and_then(|a| a.images.get(self.image_index))
-                .and_then(|i| i.link.clone()),
-            View::Images => self
-                .article
-                .as_ref()
-                .and_then(|a| a.images.get(self.images_list.selected()))
-                .and_then(|i| i.link.clone()),
+            View::Image => self.image_link.clone(),
+            View::Images => self.image_link_for(self.images_list.selected()),
             _ => None,
         }
     }
@@ -1528,7 +1539,7 @@ impl WebReader {
     }
 
     fn step_image(&mut self, by: isize, cx: &mut Cx) {
-        if !matches!(self.view, View::Image) || self.image_job.is_some() {
+        if !matches!(self.view, View::Image) || self.image_job.is_some() || self.image_unlisted {
             return;
         }
         let n = self.article_images();
