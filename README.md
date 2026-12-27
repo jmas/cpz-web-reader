@@ -101,7 +101,7 @@ Rust 1.98 or newer, as SDK v1 asks:
 rustup target add aarch64-unknown-linux-musl
 cargo build --release --target aarch64-unknown-linux-musl
 ./build-deb.sh
-sudo apt install ./cpz-web-reader_0.1.0_arm64.deb
+sudo apt install ./cpz-web-reader_0.2.0_arm64.deb
 ```
 
 The package installs the app, its desktop entry, the icon and the licences
@@ -140,7 +140,7 @@ The store listing uses `app-builder.json` and the `.deb` from the release
 workflow:
 
 ```sh
-czdev publish --deb cpz-web-reader_0.1.0_arm64.deb
+czdev publish --deb cpz-web-reader_0.2.0_arm64.deb
 ```
 
 The first release of a new app is reviewed manually with a short video of

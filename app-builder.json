@@ -6,13 +6,14 @@
   "description": "Web pages as clean text for the CardputerZero",
   "store": {
     "summary": "Read web pages as clean text on your CardputerZero.",
-    "description": "Web Reader reads web pages as clean text on the CardputerZero panel. Enter an address and it fetches the page, extracts the main article with Firefox Readability on the device, and renders its title, headings, paragraphs, lists, quotes, code and links. Browse with Back and Forward history, a Links list, and a Forms list for filling and submitting simple HTML forms. Links to files are saved in Downloads, where they can be opened in the app for their type. Bookmarks and browser history are kept between runs.\n\nIt uses a desktop browser User-Agent and normal browser headers, keeps cookies for the session, and needs the network permission. Pages that require JavaScript may not open. Submitting forms supports GET and POST forms without file uploads.",
+    "description": "Web Reader reads web pages as clean text on the CardputerZero panel. Enter an address and it fetches the page, extracts the main article with Firefox Readability on the device, and renders its title, headings, paragraphs, lists, quotes, code and links.\n\nClick links directly in the article, or move through links, images and videos with Tab and Enter. Images open in a gallery viewer with zoom up to 16x, panning and saving the original file. Direct videos download to Downloads and open in Media; YouTube and Vimeo players are listed with their links. Find in page highlights matches and steps through them. Forms can be filled and submitted (GET and POST, without file uploads).\n\nBack and Forward keep your reading position, lists unwinds the way they were opened, and Start is a fresh home screen. Downloads shows progress and percentages, can be cancelled, and files open in the app for their type. Bookmarks and history persist between runs, and history entries can be removed one by one or cleared. A fixed 32 MiB disk cache keeps pages and images offline between runs and can be cleared from the menu.\n\nIt uses a desktop browser User-Agent and normal browser headers, keeps cookies for the session, and needs the network permission. Pages that require JavaScript may not open.",
     "categories": [
       "Other"
     ],
     "screenshots": [
       "store/start.png",
       "store/article.png",
+      "store/find.png",
       "store/links.png",
       "store/downloads.png",
       "store/form.png"

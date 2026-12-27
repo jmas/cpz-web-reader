@@ -9,5 +9,6 @@ Priority: optional
 Description: Web Reader for the CardputerZero
  Reads web pages as clean text on the CardputerZero panel. Fetches pages
  with browser headers, extracts the main article with Readability, renders
- headings, text, lists, quotes, code and links, saves file links to
- Downloads, and lets the user fill and submit simple HTML forms.
+ headings, text, lists, quotes, code and links, opens images and videos,
+ finds text, saves pages and files to Downloads, and lets the user fill
+ and submit simple HTML forms.
