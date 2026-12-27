@@ -105,6 +105,11 @@ enum View {
     Error(String),
 }
 
+enum Place {
+    Start,
+    Article(Box<Article>),
+}
+
 struct Article {
     url: Option<String>,
     title: String,
@@ -181,8 +186,9 @@ pub struct WebReader {
     curl: String,
     view: View,
     article: Option<Article>,
-    history: Vec<Article>,
-    forward: Vec<Article>,
+    history: Vec<Place>,
+    forward: Vec<Place>,
+    view_stack: Vec<View>,
     address: String,
     scroll: Cell<usize>,
     visible_h: Cell<i32>,
@@ -254,6 +260,7 @@ impl WebReader {
             article: None,
             history: Vec::new(),
             forward: Vec::new(),
+            view_stack: Vec::new(),
             address: String::new(),
             scroll: Cell::new(0),
             visible_h: Cell::new(120),
@@ -431,7 +438,7 @@ impl WebReader {
         if self.bookmarks.is_empty() {
             self.bookmarks_list.select(0);
         }
-        self.view = View::Bookmarks;
+        self.enter_view(View::Bookmarks);
     }
 
     fn show_history(&mut self) {
@@ -439,7 +446,7 @@ impl WebReader {
         if self.history_log.is_empty() {
             self.history_list.select(0);
         }
-        self.view = View::History;
+        self.enter_view(View::History);
     }
 
     fn ask_clear_history(&mut self, cx: &mut Cx) {
@@ -499,8 +506,7 @@ impl WebReader {
             cx.toast_tone(Tone::Critical, "Only web links open here.");
             return;
         }
-        let push_old = self.article.is_some();
-        self.begin_navigate(entry.url, push_old, false, cx);
+        self.begin_navigate(entry.url, true, false, cx);
     }
 
     fn temp_path(&self, tag: &str) -> PathBuf {
@@ -623,7 +629,7 @@ impl WebReader {
         }
         self.videos_list.set_len(n);
         self.videos_heading = format!("Videos ({n})");
-        self.view = View::Videos;
+        self.enter_view(View::Videos);
     }
 
     fn open_video(&mut self, idx: usize, cx: &mut Cx) {
@@ -649,7 +655,7 @@ impl WebReader {
         }
         self.images_list.set_len(n);
         self.images_heading = format!("Images ({n})");
-        self.view = View::Images;
+        self.enter_view(View::Images);
     }
 
     fn show_links(&mut self) {
@@ -659,7 +665,7 @@ impl WebReader {
         }
         self.link_list.set_len(n);
         self.links_heading = format!("Links ({n})");
-        self.view = View::Links;
+        self.enter_view(View::Links);
     }
 
     fn focus_next_link(&mut self) {
@@ -905,13 +911,24 @@ impl WebReader {
         if let Some(j) = self.nav_job.take() {
             self.orphan_jobs.push((j.id, Some(j.temp)));
         }
-        if self.article.is_some() {
-            self.restore_article();
-        } else {
-            self.view = View::Start;
-        }
         self.nav_size = 0;
         self.nav_total = 0;
+        if let Some(prev) = self.view_stack.pop() {
+            self.view = prev;
+            if matches!(self.view, View::Start) {
+                self.article = None;
+                self.layout.replace(None);
+                self.scroll.set(0);
+            } else if matches!(self.view, View::Article)
+                && let Some(a) = self.article.as_ref()
+            {
+                self.scroll.set(a.scroll);
+            }
+        } else if self.article.is_some() {
+            self.restore_article();
+        } else {
+            self.show_start();
+        }
         cx.toast("Loading cancelled");
         self.sync_progress(cx);
     }
@@ -939,6 +956,7 @@ impl WebReader {
         }
         let temp = self.temp_path("img");
         let title = img.label();
+        self.enter_view(View::Image);
         self.show_image_loading(title.clone(), idx);
         if let Some(bytes) = self.cache.get_image(&img.url)
             && fs::write(&temp, &bytes).is_ok()
@@ -1054,7 +1072,7 @@ impl WebReader {
             return;
         }
         let i = i.min(self.article_forms() - 1);
-        self.view = View::Form(i);
+        self.enter_view(View::Form(i));
         self.field_list.select(0);
     }
 
@@ -1065,7 +1083,7 @@ impl WebReader {
         }
         self.forms_list.set_len(n);
         self.forms_heading = format!("Forms ({n})");
-        self.view = View::Forms;
+        self.enter_view(View::Forms);
     }
 
     fn shown_field_index(&self, form: usize, row: usize) -> Option<usize> {
@@ -1154,11 +1172,20 @@ impl WebReader {
             cx.toast_tone(Tone::Critical, "This form has no web address.");
             return;
         };
-        let push_old = self.article.is_some();
         match method {
-            Method::Get => self.begin_navigate(url, push_old, false, cx),
-            Method::Post => self.begin_navigate_post(url, body, push_old, cx),
+            Method::Get => self.begin_navigate(url, true, false, cx),
+            Method::Post => self.begin_navigate_post(url, body, true, cx),
         }
+    }
+
+    fn enter_view(&mut self, view: View) {
+        if std::mem::discriminant(&self.view) != std::mem::discriminant(&view) {
+            self.view_stack.push(self.view.clone());
+            if self.view_stack.len() > 32 {
+                self.view_stack.remove(0);
+            }
+        }
+        self.view = view;
     }
 
     fn set_article(&mut self, article: Article) {
@@ -1170,9 +1197,32 @@ impl WebReader {
         self.editing = None;
         self.choosing = None;
         self.article_focus_link = None;
+        self.view_stack.clear();
         self.clear_find();
         self.view = View::Article;
         self.layout.replace(None);
+    }
+
+    fn show_start(&mut self) {
+        self.article = None;
+        self.scroll.set(0);
+        self.layout.replace(None);
+        self.article_focus_link = None;
+        self.view_stack.clear();
+        self.clear_find();
+        self.view = View::Start;
+    }
+
+    fn go_start(&mut self, cx: &mut Cx) {
+        if let Some(j) = self.nav_job.take() {
+            self.orphan_jobs.push((j.id, Some(j.temp)));
+            self.nav_size = 0;
+            self.nav_total = 0;
+        }
+        self.history.clear();
+        self.forward.clear();
+        self.show_start();
+        self.sync_progress(cx);
     }
 
     fn scroll_to(&mut self, v: usize) {
@@ -1195,93 +1245,88 @@ impl WebReader {
         if let Some(a) = self.article.as_ref() {
             self.scroll.set(a.scroll);
         }
+        self.view_stack.clear();
         self.view = View::Article;
     }
 
     fn has_back(&self) -> bool {
         match &self.view {
-            View::Article => !self.history.is_empty(),
-            View::Links
-            | View::Forms
-            | View::Form(_)
-            | View::Bookmarks
-            | View::History
-            | View::Images
-            | View::Image
-            | View::Videos
-            | View::Downloads
-            | View::Error(_) => true,
-            _ => false,
+            View::Start | View::Article => !self.history.is_empty(),
+            View::Loading => false,
+            _ => true,
         }
     }
 
     fn has_forward(&self) -> bool {
-        matches!(self.view, View::Article) && !self.forward.is_empty()
+        matches!(self.view, View::Article | View::Start) && !self.forward.is_empty()
     }
 
-    /// Browser Back: previous page, or out of Links/Downloads/Error.
+    /// Browser Back: previous place, or the screen that opened this one.
     fn go_back(&mut self) -> bool {
         match &self.view {
             View::Article => {
-                if let Some(prev) = self.history.pop() {
-                    if let Some(mut cur) = self.article.take() {
-                        cur.scroll = self.scroll.get();
-                        self.forward.push(cur);
-                    }
-                    self.set_article(prev);
-                    true
-                } else {
-                    false
+                let Some(prev) = self.history.pop() else {
+                    return false;
+                };
+                if let Some(mut cur) = self.article.take() {
+                    cur.scroll = self.scroll.get();
+                    self.forward.push(Place::Article(Box::new(cur)));
                 }
-            }
-            View::Links => {
-                self.view = View::Article;
+                match prev {
+                    Place::Article(a) => self.set_article(*a),
+                    Place::Start => self.show_start(),
+                }
                 true
             }
-            View::Forms => {
-                self.view = View::Article;
-                true
-            }
-            View::Form(_) => {
-                self.view = View::Forms;
-                true
-            }
-            View::Bookmarks | View::History | View::Images | View::Videos => {
-                self.view = if self.article.is_some() {
-                    View::Article
-                } else {
-                    View::Start
+            View::Start => {
+                let Some(prev) = self.history.pop() else {
+                    return false;
                 };
+                self.forward.push(Place::Start);
+                match prev {
+                    Place::Article(a) => self.set_article(*a),
+                    Place::Start => self.show_start(),
+                }
                 true
             }
-            View::Image => {
-                self.clear_image();
-                self.view = View::Images;
-                true
-            }
-            View::Downloads => {
-                self.view = if self.article.is_some() {
-                    View::Article
-                } else {
-                    View::Start
-                };
-                true
-            }
+            View::Loading => false,
             View::Error(_) => {
-                self.view = if self.article.is_some() {
+                if self.article.is_some() {
+                    self.restore_article();
+                } else if let Some(prev) = self.view_stack.pop() {
+                    match prev {
+                        View::Start => self.show_start(),
+                        View::Article => self.restore_article(),
+                        other => self.view = other,
+                    }
+                } else {
+                    self.show_start();
+                }
+                true
+            }
+            _ => {
+                if matches!(self.view, View::Image) {
+                    self.clear_image();
+                }
+                let fallback = if self.article.is_some() {
                     View::Article
                 } else {
                     View::Start
                 };
+                self.view = self.view_stack.pop().unwrap_or(fallback);
+                if matches!(self.view, View::Start) {
+                    self.article = None;
+                    self.layout.replace(None);
+                    self.scroll.set(0);
+                }
                 true
             }
-            _ => false,
         }
     }
 
-    /// Browser Forward: the page Back left behind.
+    /// Browser Forward: the place Back left behind.
     fn go_forward(&mut self) -> bool {
-        if !matches!(self.view, View::Article) {
+        if !matches!(self.view, View::Article | View::Start) {
             return false;
         }
         let Some(next) = self.forward.pop() else {
@@ -1289,9 +1334,14 @@ impl WebReader {
         };
         if let Some(mut cur) = self.article.take() {
             cur.scroll = self.scroll.get();
-            self.history.push(cur);
+            self.history.push(Place::Article(Box::new(cur)));
+        } else {
+            self.history.push(Place::Start);
         }
-        self.set_article(next);
+        match next {
+            Place::Article(a) => self.set_article(*a),
+            Place::Start => self.show_start(),
+        }
         true
     }
 
@@ -1458,8 +1508,7 @@ impl WebReader {
             cx.toast("This image has no link.");
             return;
         };
-        let push_old = self.article.is_some();
-        self.begin_navigate(url, push_old, false, cx);
+        self.begin_navigate(url, true, false, cx);
     }
 
     fn step_image(&mut self, by: isize, cx: &mut Cx) {
@@ -1642,8 +1691,7 @@ impl WebReader {
             cx.toast("The clipboard has no web address.");
             return;
         };
-        let push_old = self.article.is_some();
-        self.begin_navigate(url, push_old, false, cx);
+        self.begin_navigate(url, true, false, cx);
     }
 
     fn ask_address(&mut self, cx: &mut Cx) {
@@ -1658,7 +1706,7 @@ impl WebReader {
 
     fn show_downloads(&mut self, cx: &mut Cx) {
         self.reload_downloads();
-        self.view = View::Downloads;
+        self.enter_view(View::Downloads);
         let _ = cx;
     }
 
@@ -1815,7 +1863,15 @@ impl WebReader {
         });
         self.nav_size = 0;
         self.nav_total = 0;
-        self.view = View::Loading;
+        if matches!(self.view, View::Error(_)) {
+            self.view = View::Loading;
+        } else {
+            let previous = std::mem::replace(&mut self.view, View::Loading);
+            self.view_stack.push(previous);
+            if self.view_stack.len() > 32 {
+                self.view_stack.remove(0);
+            }
+        }
         self.sync_progress(cx);
     }
 
@@ -1869,7 +1925,7 @@ impl WebReader {
         self.dl_size = 0;
         self.dl_total = 0;
         self.reload_downloads();
-        self.view = View::Downloads;
+        self.enter_view(View::Downloads);
         self.sync_progress(cx);
     }
 
@@ -1956,6 +2012,14 @@ impl WebReader {
             return;
         }
         let title = doc.title.clone().unwrap_or(title);
+        let prev = if let Some(mut cur) = self.article.take() {
+            cur.scroll = self.scroll.get();
+            Place::Article(Box::new(cur))
+        } else {
+            Place::Start
+        };
+        self.history.push(prev);
+        self.forward.clear();
         self.article = Some(Article {
             url: None,
             title,
@@ -1968,10 +2032,10 @@ impl WebReader {
             cached: false,
             scroll: 0,
         });
-        self.history.clear();
         self.scroll.set(0);
         self.layout.replace(None);
         self.article_focus_link = None;
+        self.view_stack.clear();
         self.clear_find();
         self.view = View::Article;
         cx.recent(path);
@@ -2187,10 +2251,12 @@ impl WebReader {
             cached,
             scroll: 0,
         };
-        if let Some(old) = self.article.take()
-            && push_old
-        {
-            self.history.push(old);
+        if push_old {
+            if let Some(old) = self.article.take() {
+                self.history.push(Place::Article(Box::new(old)));
+            } else {
+                self.history.push(Place::Start);
+            }
         }
         if !reload {
             self.forward.clear();
@@ -3026,7 +3092,7 @@ impl Page for WebReader {
             CMD_FORWARD => {
                 self.go_forward();
             }
-            CMD_HOME => self.view = View::Start,
+            CMD_HOME => self.go_start(cx),
             CMD_DOWNLOADS => self.show_downloads(cx),
             CMD_LINKS => self.show_links(),
             CMD_IMAGES => self.show_images(),
@@ -3068,6 +3134,7 @@ impl Page for WebReader {
             }
             CMD_ARTICLE => {
                 if self.article.is_some() {
+                    self.view_stack.clear();
                     self.view = View::Article;
                 }
             }
@@ -3127,8 +3194,7 @@ impl Page for WebReader {
                 if let Answer::Yes(text) = answer {
                     match normalize_input(&text) {
                         Ok(url) => {
-                            let push_old = self.article.is_some();
-                            self.begin_navigate(url, push_old, false, cx);
+                            self.begin_navigate(url, true, false, cx);
                         }
                         Err(e) => {
                             let d = Dialog::text("Address", "example.com")
@@ -3143,6 +3209,8 @@ impl Page for WebReader {
             ASK_CLEAR_HISTORY => {
                 if matches!(answer, Answer::Yes(_)) {
                     self.history_log.clear();
+                    self.history.clear();
+                    self.forward.clear();
                     self.save_entries("history.txt", &self.history_log);
                     self.history_list.set_len(0);
                     self.history_list.select(0);
@@ -3272,14 +3340,14 @@ impl Page for WebReader {
 
     fn back(&mut self, cx: &mut Cx) -> bool {
         let out = match &self.view {
-            View::Start => true,
+            View::Start => !self.go_back(),
             View::Loading => {
                 self.cancel_nav(cx);
                 false
             }
             View::Article => {
                 if self.article_focus_link.take().is_none() && !self.go_back() {
-                    self.view = View::Start;
+                    self.show_start();
                 }
                 false
             }
@@ -3294,8 +3362,7 @@ impl Page for WebReader {
             | View::Downloads
             | View::Error(_) => {
                 if matches!(self.view, View::Image) && self.image_job.is_some() {
-                    self.clear_image();
-                    self.view = View::Images;
+                    self.go_back();
                     cx.toast("Image loading cancelled");
                 } else {
                     self.go_back();
@@ -3308,7 +3375,7 @@ impl Page for WebReader {
     }
 
     fn can_back(&self) -> bool {
-        !matches!(self.view, View::Start | View::Loading)
+        !matches!(self.view, View::Start) || !self.history.is_empty()
     }
 
     fn draw(&self, ui: &mut Ui) {

@@ -24,7 +24,11 @@ you fill and submit simple HTML forms.
   jar in `~/.cache/cpz-web-reader/cookies.txt`.
 - Back and Forward history, Start page and Reload, in the menu and on
   Left/Right (`z`/`c`). Back and Forward return to the reading position on
-  that page. Esc cancels a page load, and an error screen retries with `r`.
+  that page. Opening a page from Start keeps Start in history; the Start
+  page command resets to a fresh home screen. Lists and detail screens
+  unwind the way they were opened, so Start, Bookmarks, Back returns to
+  Start. Clearing history clears the session Back and Forward stack too.
+  Esc cancels a page load, and an error screen retries with `r`.
 - Links in the article can be clicked, or focused with Tab and opened with
   Enter; Esc clears the focus. Tab starts at the first item on the current
   screen, or after the current scroll when none are visible, and does the

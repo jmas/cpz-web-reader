@@ -958,7 +958,7 @@ fn article_images_and_videos_open_from_their_text_placeholders() {
     assert_eq!(d.title(), "A nice photo");
     assert!(d.lint().is_empty(), "{:?}", d.lint());
     // Back to the article: the next placeholder downloads and opens the clip.
-    d.keys("esc\nesc");
+    d.keys("esc");
     d.frame();
     assert_eq!(d.title(), "Gallery");
     d.keys("tab\ntab\nenter");
@@ -1006,5 +1006,119 @@ fn tab_resumes_from_the_scroll_when_the_focused_link_scrolls_away() {
     d.jobs(3000);
     d.frame();
     assert_eq!(d.title(), "Page C");
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn start_and_bookmarks_return_to_start_and_clearing_history_resets_navigation() {
+    let _one = ONE.lock().unwrap();
+    let h = home("navigation");
+    let log = h.join("calls.txt");
+    let curl = h.join("fake-nav-curl");
+    let script = format!(
+        "#!/bin/sh\nout=''\nlast=''\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = '-o' ]; then out=\"$a\"; fi\n  prev=\"$a\"\n  last=\"$a\"\ndone\nprintf '%s\\n' \"$last\" >> '{log}'\ncat > \"$out\" <<'EOF'\n<!doctype html><html><head><title>Page A</title></head><body><article><h1>Page A</h1><p>Enough readable text for the article reader to keep this page in history.</p></article></body></html>\nEOF\nprintf '200\\ttext/html; charset=utf-8\\thttps://example.com/page\\n'\nexit 0\n",
+        log = log.display()
+    );
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.frame();
+    d.keys("enter");
+    d.keys("type example.com/page");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Page A");
+    // Start, then Bookmarks, then Back returns to Start, not the page.
+    d.keys("b");
+    d.frame();
+    assert_eq!(d.title(), "Web Reader");
+    d.keys("j");
+    d.frame();
+    assert_eq!(d.title(), "Bookmarks");
+    d.keys("esc");
+    d.frame();
+    assert_eq!(d.title(), "Web Reader");
+    // Start is a fresh root: Back on it stays on Start, not the last page.
+    d.keys("esc");
+    d.frame();
+    assert_eq!(d.title(), "Web Reader");
+    // Clear history and cache, then Back from Start stays on Start.
+    d.keys("h");
+    d.frame();
+    assert_eq!(d.title(), "History");
+    d.keys("x");
+    d.frame();
+    assert_eq!(d.dialog().map(|x| x.0), Some("Clear history?"));
+    d.keys("enter");
+    d.frame();
+    assert_eq!(d.toast(), Some("History cleared"));
+    d.keys("ctrl+shift+c");
+    d.frame();
+    assert_eq!(d.dialog().map(|x| x.0), Some("Clear cache?"));
+    d.keys("enter");
+    d.frame();
+    assert_eq!(d.toast(), Some("Cache cleared"));
+    d.keys("esc");
+    d.frame();
+    assert_eq!(d.title(), "Web Reader");
+    d.keys("esc");
+    d.frame();
+    assert_eq!(d.title(), "Web Reader");
+    // The cache is empty, so the next open fetches the page again.
+    d.keys("enter");
+    d.keys("type example.com/page");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Page A");
+    let calls = fs::read_to_string(&log).unwrap();
+    assert_eq!(calls.lines().count(), 2, "{calls}");
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn a_bookmark_opened_from_start_backs_to_start_and_forward_returns() {
+    let _one = ONE.lock().unwrap();
+    let h = home("start-bookmark");
+    let data = h.join(".local/share/cpz-web-reader");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(
+        data.join("bookmarks.txt"),
+        "https://example.com/b\tExample B\n",
+    )
+    .unwrap();
+    let curl = fake_page_curl(
+        &h,
+        "<!doctype html><html><head><title>Page B</title></head><body><article><h1>Page B</h1><p>Enough readable text for the bookmarked page in the navigation test.</p></article></body></html>",
+        "text/html; charset=utf-8",
+        "https://example.com/b",
+    );
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.frame();
+    d.keys("j");
+    d.frame();
+    assert_eq!(d.title(), "Bookmarks");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Page B");
+    d.keys("z");
+    d.frame();
+    assert_eq!(d.title(), "Web Reader");
+    d.keys("c");
+    d.frame();
+    assert_eq!(d.title(), "Page B");
+    // Nested screens unwind one step at a time.
+    d.keys("j");
+    d.frame();
+    assert_eq!(d.title(), "Bookmarks");
+    d.keys("h");
+    d.frame();
+    assert_eq!(d.title(), "History");
+    d.keys("esc");
+    assert_eq!(d.title(), "Bookmarks");
+    d.keys("esc");
+    assert_eq!(d.title(), "Page B");
     let _ = fs::remove_dir_all(&h);
 }
