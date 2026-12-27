@@ -180,6 +180,11 @@ pub fn parse_markdown(src: &str, base: Option<&str>) -> Doc {
             }
             text.push_str(t);
             i += 1;
+            // Markdown's hard line break (two trailing spaces) starts a new
+            // block. Listing pages such as Hacker News use it between rows.
+            if l.ends_with("  ") {
+                break;
+            }
         }
         if !text.is_empty() {
             let spans = parse_inline(&text, base, &mut doc.links, &mut doc.media);
@@ -249,7 +254,8 @@ fn list_of(line: &str) -> Option<(u8, String, &str)> {
     if digits > 0 {
         let after = &rest[digits..];
         if let Some(after) = after
-            .strip_prefix(". ")
+            .strip_prefix("\\. ")
+            .or_else(|| after.strip_prefix(". "))
             .or_else(|| after.strip_prefix(") "))
         {
             return Some((depth, format!("{}.", &rest[..digits]), after));
@@ -685,6 +691,18 @@ mod tests {
         assert!(text.contains("Rust"));
         assert!(text.contains("[Image: Logo]"), "{text}");
         assert!(!text.contains("edit"));
+    }
+
+    #[test]
+    fn hard_breaks_and_escaped_numbers_form_separate_items() {
+        let src = "1\\. [First story](https://e.test/1)  \n12 points by [alice](https://e.test/u) | [3 comments](https://e.test/1)  \n2\\. [Second story](https://e.test/2)  \n4 points by [bob](https://e.test/b) | [discuss](https://e.test/2)  \n[More](https://e.test/more)";
+        let doc = parse_markdown(src, Some("https://e.test/"));
+        assert_eq!(doc.blocks.len(), 5, "{:?}", doc.blocks);
+        assert!(matches!(&doc.blocks[0], Block::ListItem { marker, .. } if marker == "1."));
+        assert!(matches!(&doc.blocks[1], Block::Paragraph(_)));
+        assert!(matches!(&doc.blocks[2], Block::ListItem { marker, .. } if marker == "2."));
+        assert!(matches!(&doc.blocks[3], Block::Paragraph(_)));
+        assert!(matches!(&doc.blocks[4], Block::Paragraph(_)));
     }
 
     #[test]

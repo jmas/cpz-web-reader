@@ -19,6 +19,9 @@ you fill and submit simple HTML forms.
 - Readability keeps the article and drops scripts, navigation, infoboxes,
   table-of-contents blocks, edit links and citation marks. Headings keep
   their levels, followed by paragraphs, lists, quotes, code and links.
+  Markdown hard line breaks and escaped numbered list markers split
+  listing pages such as Hacker News into separate rows instead of one
+  paragraph.
 - Browser-like requests: desktop User-Agent, `Accept`, `Accept-Language`,
   `Upgrade-Insecure-Requests`, `Sec-Fetch-*`, referer on links and a cookie
   jar in `~/.cache/cpz-web-reader/cookies.txt`.
