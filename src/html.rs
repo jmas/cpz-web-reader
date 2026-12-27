@@ -450,13 +450,47 @@ fn restore_card_links(md: &str, cards: &HashMap<String, CardLink>) -> String {
     out.trim().to_string()
 }
 
+/// True when extracted Markdown has no real prose paragraphs, only image
+/// placeholders or a few short captions. Readability sometimes picks such a
+/// sidebar block on a listing page.
+fn readable_is_thin(md: &str) -> bool {
+    use crate::markdown::{Block, parse_markdown};
+    let doc = parse_markdown(md, None);
+    let mut longest = 0usize;
+    let mut substantial = 0usize;
+    let mut total = 0usize;
+    for block in &doc.blocks {
+        let spans = match block {
+            Block::Heading { spans, .. } | Block::Paragraph(spans) | Block::Quote(spans) => spans,
+            Block::ListItem { spans, .. } => spans,
+            Block::Code(_) | Block::Rule => continue,
+        };
+        let text: String = spans
+            .iter()
+            .filter(|s| s.style.media.is_none())
+            .map(|s| s.text.as_str())
+            .collect();
+        let text = text.trim();
+        let n = text.chars().count();
+        if n == 0 {
+            continue;
+        }
+        longest = longest.max(n);
+        if n >= 90 {
+            substantial += 1;
+        }
+        total += n;
+    }
+    longest < 120 && substantial < 2 && total < 400
+}
+
 /// The readable article, falling back to the page converter when Readability
 /// picks a tiny wrong block (often an author bio on a listing page).
 pub fn readable_or_fallback(html: &str, url: &str) -> (String, String) {
     let readable = readable_markdown(html, url);
     let suspicious = readable
         .as_ref()
-        .is_none_or(|(_, md)| md.trim().is_empty() || md.chars().count() < 600);
+        .is_none_or(|(_, md)| md.trim().is_empty() || readable_is_thin(md));
     if !suspicious {
         return readable.unwrap_or_default();
     }
@@ -1348,6 +1382,15 @@ mod tests {
             doc.media[0].link.as_deref(),
             Some("https://example.com/post1")
         );
+    }
+
+    #[test]
+    fn thin_extractions_are_not_treated_as_articles() {
+        assert!(readable_is_thin(
+            "[Image: Story](https://e.test/a.jpg)\n\nAuthor name and role\n\n27 December"
+        ));
+        let real = "A real article paragraph that is far longer than a caption and keeps enough words to read as comfortable continuous prose for the panel.\n\nAnother substantial paragraph with plenty of text for the reader to keep after the first one.";
+        assert!(!readable_is_thin(real));
     }
 
     #[test]
