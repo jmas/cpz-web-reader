@@ -22,15 +22,59 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const APP_ICON: &str = "globe";
 const KEY_ADDRESS: &str = "cpz-web-reader.address";
 const KEY_LANGUAGE: &str = "cpz-web-reader.language";
-const DEFAULT_LANGUAGE: &str = "en-US,en;q=0.9,uk;q=0.8";
-const LEGACY_UK: &str = "uk-UA,uk;q=0.9,en-US;q=0.8,en;q=0.7";
+const DEFAULT_LANGUAGE_INDEX: usize = 1;
+const LANGUAGES: [(&str, &str); 38] = [
+    ("Ukrainian", "uk-UA,uk;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("English", "en-US,en;q=0.9,uk;q=0.8"),
+    ("German", "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("French", "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Spanish", "es-ES,es;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Italian", "it-IT,it;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Portuguese (Brazil)", "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Polish", "pl-PL,pl;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Dutch", "nl-NL,nl;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Czech", "cs-CZ,cs;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Slovak", "sk-SK,sk;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Romanian", "ro-RO,ro;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Bulgarian", "bg-BG,bg;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Serbian", "sr-RS,sr;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Croatian", "hr-HR,hr;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Hungarian", "hu-HU,hu;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Greek", "el-GR,el;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Turkish", "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Russian", "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Arabic", "ar-SA,ar;q=0.9,en;q=0.8"),
+    ("Hebrew", "he-IL,he;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Persian", "fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Hindi", "hi-IN,hi;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Indonesian", "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Vietnamese", "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Thai", "th-TH,th;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Japanese", "ja-JP,ja;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Korean", "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7"),
+    (
+        "Chinese (Simplified)",
+        "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7",
+    ),
+    (
+        "Chinese (Traditional)",
+        "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
+    ),
+    ("Swedish", "sv-SE,sv;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Norwegian", "nb-NO,nb;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Danish", "da-DK,da;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Finnish", "fi-FI,fi;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Lithuanian", "lt-LT,lt;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Latvian", "lv-LV,lv;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Estonian", "et-EE,et;q=0.9,en-US;q=0.8,en;q=0.7"),
+    ("Swahili", "sw-KE,sw;q=0.9,en;q=0.8"),
+];
 const ASK_ADDRESS: u32 = 1;
 const ASK_FIELD: u32 = 2;
 const ASK_CLEAR_HISTORY: u32 = 3;
 const ASK_DELETE_DOWNLOAD: u32 = 4;
 const ASK_FIND: u32 = 5;
 const ASK_CLEAR_CACHE: u32 = 6;
-const ASK_LANGUAGE: u32 = 7;
 
 const CMD_ADDRESS: u32 = 10;
 const CMD_DOWNLOADS: u32 = 11;
@@ -196,7 +240,7 @@ pub struct WebReader {
     forward: Vec<Place>,
     view_stack: Vec<View>,
     address: String,
-    language: String,
+    language: usize,
     scroll: Cell<usize>,
     visible_h: Cell<i32>,
     layout: RefCell<Option<(i32, Layout)>>,
@@ -271,7 +315,7 @@ impl WebReader {
             forward: Vec::new(),
             view_stack: Vec::new(),
             address: String::new(),
-            language: DEFAULT_LANGUAGE.to_string(),
+            language: DEFAULT_LANGUAGE_INDEX,
             scroll: Cell::new(0),
             visible_h: Cell::new(120),
             layout: RefCell::new(None),
@@ -1730,11 +1774,19 @@ impl WebReader {
         }
     }
 
-    fn ask_language(&mut self, cx: &mut Cx) {
-        let d = Dialog::text("Accept Language", "uk-UA,uk;q=0.9,en;q=0.8")
-            .value(&self.language)
-            .yes("save");
-        cx.ask(ASK_LANGUAGE, d);
+    fn change_language(&mut self, step: Step, cx: &mut Cx) {
+        let n = LANGUAGES.len();
+        let next = match step {
+            Step::Prev => (self.language + n - 1) % n,
+            Step::Next | Step::Run => (self.language + 1) % n,
+            Step::Nth(i) => i.min(n - 1),
+            _ => self.language,
+        };
+        if next != self.language {
+            self.language = next;
+            cx.settings().set_str(KEY_LANGUAGE, LANGUAGES[next].1);
+            cx.toast(&format!("Language: {}", LANGUAGES[next].0));
+        }
     }
 
     fn copy_page_text(&mut self, cx: &mut Cx) {
@@ -1808,7 +1860,7 @@ impl WebReader {
                 accept.unwrap_or("text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
             ),
             "-H".into(),
-            format!("Accept-Language: {}", self.language),
+            format!("Accept-Language: {}", LANGUAGES[self.language].1),
             "-H".into(),
             "Upgrade-Insecure-Requests: 1".into(),
             "-H".into(),
@@ -2755,9 +2807,12 @@ impl Page for WebReader {
         }
         if let Some(code) = cx.settings().get_str(KEY_LANGUAGE) {
             self.language = match code {
-                "uk" => LEGACY_UK.to_string(),
-                "en" => DEFAULT_LANGUAGE.to_string(),
-                other => other.to_string(),
+                "uk" => 0,
+                "en" => 1,
+                other => LANGUAGES
+                    .iter()
+                    .position(|(_, header)| *header == other)
+                    .unwrap_or(DEFAULT_LANGUAGE_INDEX),
             };
         }
         self.bookmarks = self.load_entries("bookmarks.txt");
@@ -2943,9 +2998,9 @@ impl Page for WebReader {
                 ),
         );
         c.add(
-            Command::action(CMD_LANGUAGE, "Accept Language")
-                .keys("Ctrl+l")
-                .opens(),
+            Command::choice(CMD_LANGUAGE, "Accept Language", LANGUAGES[self.language].0)
+                .options(LANGUAGES.iter().map(|(name, _)| *name))
+                .keys("Ctrl+l"),
         );
         c.add(
             Command::action(CMD_OPEN_CLIPBOARD, "Open clipboard URL")
@@ -3190,7 +3245,7 @@ impl Page for WebReader {
             CMD_ZOOM_FIT => self.set_zoom(0, cx),
             CMD_COPY_URL => self.copy_url(cx),
             CMD_COPY_TEXT => self.copy_page_text(cx),
-            CMD_LANGUAGE => self.ask_language(cx),
+            CMD_LANGUAGE => self.change_language(_step, cx),
             CMD_OPEN_CLIPBOARD => self.open_clipboard_url(cx),
             CMD_BACK => {
                 self.go_back();
@@ -3309,25 +3364,6 @@ impl Page for WebReader {
                                 .yes("open");
                             cx.ask(ASK_ADDRESS, d);
                         }
-                    }
-                }
-            }
-            ASK_LANGUAGE => {
-                if let Answer::Yes(text) = answer {
-                    let value = text.trim().to_string();
-                    let invalid = value.is_empty()
-                        || value.chars().count() > 200
-                        || value.chars().any(char::is_control);
-                    if invalid {
-                        let d = Dialog::text("Accept Language", "uk-UA,uk;q=0.9,en;q=0.8")
-                            .value(&value)
-                            .error("Enter a language, e.g. uk-UA,uk;q=0.9")
-                            .yes("save");
-                        cx.ask(ASK_LANGUAGE, d);
-                    } else {
-                        self.language = value.clone();
-                        cx.settings().set_str(KEY_LANGUAGE, &value);
-                        cx.toast("Accept Language saved");
                     }
                 }
             }
