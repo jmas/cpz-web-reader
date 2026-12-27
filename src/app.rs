@@ -36,6 +36,8 @@ const CMD_HISTORY: u32 = 28;
 const CMD_OPEN_FILE: u32 = 29;
 const CMD_OPTION: u32 = 30;
 const CMD_SAVE_PAGE: u32 = 31;
+const CMD_COPY_URL: u32 = 32;
+const CMD_OPEN_CLIPBOARD: u32 = 33;
 const CMD_SCROLL_UP: u32 = 20;
 const CMD_SCROLL_DOWN: u32 = 21;
 const CMD_PAGE_UP: u32 = 22;
@@ -747,6 +749,51 @@ impl WebReader {
                 "Couldn't save the file. Pick another folder.",
             ),
         }
+    }
+
+    fn current_url(&self) -> Option<String> {
+        match &self.view {
+            View::Links => self
+                .article
+                .as_ref()
+                .and_then(|a| a.doc.links.get(self.link_list.selected()))
+                .map(|l| l.url.clone()),
+            View::Bookmarks => self
+                .bookmarks
+                .get(self.bookmarks_list.selected())
+                .map(|b| b.url.clone()),
+            View::History => self
+                .history_log
+                .get(self.history_list.selected())
+                .map(|e| e.url.clone()),
+            _ => self.article.as_ref().and_then(|a| a.url.clone()),
+        }
+    }
+
+    fn copy_url(&mut self, cx: &mut Cx) {
+        let Some(url) = self.current_url() else {
+            cx.toast("This page has no web address.");
+            return;
+        };
+        if cx.copy(url.as_bytes()) {
+            cx.toast("URL copied");
+        } else {
+            cx.toast_tone(Tone::Critical, "Couldn't copy the URL.");
+        }
+    }
+
+    fn open_clipboard_url(&mut self, cx: &mut Cx) {
+        let Some(bytes) = cx.paste() else {
+            cx.toast("The clipboard has no web address.");
+            return;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let Some(url) = clipboard_url(&text) else {
+            cx.toast("The clipboard has no web address.");
+            return;
+        };
+        let push_old = self.article.is_some();
+        self.begin_navigate(url, push_old, false, cx);
     }
 
     fn ask_address(&mut self, cx: &mut Cx) {
@@ -1542,6 +1589,16 @@ impl Page for WebReader {
                 ),
         );
         c.add(
+            Command::action(CMD_COPY_URL, "Copy URL")
+                .keys("u")
+                .enabled(self.current_url().is_some()),
+        );
+        c.add(
+            Command::action(CMD_OPEN_CLIPBOARD, "Open clipboard URL")
+                .keys("v")
+                .enabled(!matches!(self.view, View::Loading)),
+        );
+        c.add(
             Command::action(CMD_BACK, "Back")
                 .keys("z")
                 .opens()
@@ -1650,6 +1707,8 @@ impl Page for WebReader {
             CMD_ADDRESS => self.ask_address(cx),
             CMD_OPEN_FILE => self.ask_open_file(cx),
             CMD_SAVE_PAGE => self.ask_save_page(cx),
+            CMD_COPY_URL => self.copy_url(cx),
+            CMD_OPEN_CLIPBOARD => self.open_clipboard_url(cx),
             CMD_BACK => {
                 self.go_back();
             }
@@ -1988,6 +2047,69 @@ impl Page for WebReader {
     }
 }
 
+/// A web address on the clipboard: the whole text, or the first URL-looking
+/// token in a sentence. Plain words are not turned into hosts.
+fn clipboard_url(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if !text.chars().any(char::is_whitespace) {
+        return candidate_url(text);
+    }
+    for token in text.split_whitespace() {
+        if token.starts_with("http://") || token.starts_with("https://") {
+            return candidate_url(token);
+        }
+    }
+    None
+}
+
+fn candidate_url(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let trimmed = raw.trim_matches(|c: char| {
+        matches!(
+            c,
+            '<' | '>' | '"' | '\'' | '(' | ')' | '[' | ']' | ',' | ';'
+        )
+    });
+    let trimmed = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.trim_end_matches(['.', '!', '?', ':'])
+    } else {
+        trimmed.trim_end_matches('.')
+    };
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return normalize_input(trimmed).ok();
+    }
+    // A bare host needs a dot and a plausible alphabetic TLD; "3.14" or
+    // "notes.txt" are not addresses by themselves.
+    if !trimmed.contains('.') || trimmed.starts_with('.') || trimmed.contains(char::is_control) {
+        return None;
+    }
+    let host_part = trimmed.split(['/', '?', '#']).next().unwrap_or(trimmed);
+    let host_no_port = host_part.split(':').next().unwrap_or(host_part);
+    let tld = host_no_port
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    const FILES: [&str; 28] = [
+        "txt", "md", "markdown", "html", "htm", "xhtml", "pdf", "png", "jpg", "jpeg", "gif",
+        "webp", "svg", "mp3", "mp4", "zip", "tar", "gz", "deb", "apk", "doc", "docx", "xls",
+        "xlsx", "csv", "json", "xml", "rs",
+    ];
+    if tld.len() < 2
+        || !tld.chars().all(|c| c.is_ascii_alphabetic())
+        || FILES.contains(&tld.as_str())
+    {
+        return None;
+    }
+    normalize_input(trimmed).ok()
+}
+
 fn clean_title_text(s: &str) -> Option<String> {
     let t = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if t.is_empty() { None } else { Some(t) }
@@ -2148,6 +2270,25 @@ mod tests {
         assert_eq!(icon_for("a.pdf"), "file-text");
         assert_eq!(icon_for("a.JPG"), "file-image");
         assert_eq!(icon_for("a.tar.gz"), "file-archive");
+    }
+
+    #[test]
+    fn clipboard_urls_are_recognized() {
+        assert_eq!(
+            clipboard_url("  https://example.com/a?b=1  ").as_deref(),
+            Some("https://example.com/a?b=1")
+        );
+        assert_eq!(
+            clipboard_url("see https://example.com/x.").as_deref(),
+            Some("https://example.com/x")
+        );
+        assert_eq!(
+            clipboard_url("example.com/page").as_deref(),
+            Some("https://example.com/page")
+        );
+        assert_eq!(clipboard_url("just some words"), None);
+        assert_eq!(clipboard_url("3.14"), None);
+        assert_eq!(clipboard_url("notes.txt"), None);
     }
 
     #[test]

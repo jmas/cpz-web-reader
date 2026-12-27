@@ -327,3 +327,38 @@ fn start_address_is_empty_even_after_a_page_was_opened() {
     assert_eq!(urls, ["https://example.com/one", "https://example.com/two"]);
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn copies_the_url_and_opens_the_clipboard_url() {
+    let _one = ONE.lock().unwrap();
+    let h = home("clipboard-url");
+    let log = h.join("args.txt");
+    let curl = h.join("fake-url-curl");
+    let script = format!(
+        "#!/bin/sh\nout=''\nlast=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = '-o' ]; then out=\"$a\"; fi\n  prev=\"$a\"\n  last=\"$a\"\ndone\nprintf '%s\\n' \"$last\" >> '{log}'\ncat > \"$out\" <<'EOF'\n<!doctype html><html><head><title>Clip Page</title></head><body><article><h1>Clip Page</h1><p>Enough text for the article reader to keep this page in the test.</p></article></body></html>\nEOF\nprintf '200\\ttext/html; charset=utf-8\\thttps://example.com/clip\\n'\nexit 0\n",
+        log = log.display()
+    );
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.frame();
+    d.keys("enter");
+    d.keys("type example.com/clip");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Clip Page");
+    d.keys("u");
+    assert_eq!(d.clipboard(), Some(b"https://example.com/clip".as_slice()));
+    assert_eq!(d.toast(), Some("URL copied"));
+    d.set_clipboard(b"open https://example.com/from-clip");
+    d.keys("v");
+    d.jobs(3000);
+    d.frame();
+    let args = fs::read_to_string(&log).unwrap();
+    assert!(args.contains("https://example.com/from-clip"), "{args}");
+    d.set_clipboard(b"no address here");
+    d.keys("v");
+    assert_eq!(d.toast(), Some("The clipboard has no web address."));
+    let _ = fs::remove_dir_all(&h);
+}
