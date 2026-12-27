@@ -1,7 +1,7 @@
 //! Images on a page: which ones it has, and decoding them for the panel.
 
 use crate::url::resolve_url;
-use dom_smoothie::dom_query::Document;
+use dom_smoothie::dom_query::{Document, NodeId};
 use gh0st_app::gfx::Image;
 use gh0st_app::gfx::color::rgb;
 use gh0st_app::gfx::geom::Rect;
@@ -31,6 +31,32 @@ pub fn extract_images(html: &str, base: Option<&str>) -> Vec<ImageRef> {
         "script, style, noscript, template, svg, canvas, iframe, form, button, input, select, textarea, nav, footer, aside",
     )
     .remove();
+    let anchors: Vec<(String, String, Vec<NodeId>)> = doc
+        .select("a")
+        .nodes()
+        .iter()
+        .filter_map(|a| {
+            let href = a.attr("href")?;
+            let href = href.trim();
+            if href.starts_with('#') || href.starts_with("javascript:") {
+                return None;
+            }
+            let url = match base {
+                Some(b) => resolve_url(b, href)?,
+                None => {
+                    if href.starts_with("http://") || href.starts_with("https://") {
+                        href.to_string()
+                    } else {
+                        return None;
+                    }
+                }
+            };
+            let text = a.text().split_whitespace().collect::<Vec<_>>().join(" ");
+            let mut ancestors: Vec<NodeId> = a.ancestors(None).into_iter().map(|p| p.id).collect();
+            ancestors.push(a.id);
+            Some((text, url, ancestors))
+        })
+        .collect();
     let mut out: Vec<ImageRef> = Vec::new();
     for node in doc.select("img").nodes() {
         let src = [
@@ -95,21 +121,38 @@ pub fn extract_images(html: &str, base: Option<&str>) -> Vec<ImageRef> {
             .or_else(|| node.attr("aria-label"))
             .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
             .unwrap_or_default();
-        let link = node
-            .ancestors(Some(6))
+        let link_id = node
+            .ancestors(Some(4))
             .into_iter()
             .find(|a| a.node_name().is_some_and(|n| n.eq_ignore_ascii_case("a")))
-            .and_then(|a| a.attr("href").map(|h| h.trim().to_string()))
-            .and_then(|href| {
-                if href.starts_with('#') || href.starts_with("javascript:") {
-                    return None;
+            .map(|a| a.id);
+        let mut link = link_id.and_then(|id| {
+            anchors
+                .iter()
+                .find(|(_, _, anc)| anc.contains(&id))
+                .map(|(_, url, _)| url.clone())
+        });
+        // Card images often sit beside their title link instead of inside it.
+        if link.is_none() && !alt.is_empty() {
+            let ancestors: Vec<NodeId> =
+                node.ancestors(Some(5)).into_iter().map(|p| p.id).collect();
+            'outer: for anc in ancestors {
+                let mut best: Option<(&str, u32)> = None;
+                for (text, url, anchor_anc) in &anchors {
+                    if !anchor_anc.contains(&anc) {
+                        continue;
+                    }
+                    let score = crate::html::title_similarity(&alt, text);
+                    if score >= 60 && best.is_none_or(|(_, b)| score > b) {
+                        best = Some((url, score));
+                    }
                 }
-                match base {
-                    Some(b) => resolve_url(b, &href),
-                    None => (href.starts_with("http://") || href.starts_with("https://"))
-                        .then_some(href),
+                if let Some((url, _)) = best {
+                    link = Some(url.to_string());
+                    break 'outer;
                 }
-            });
+            }
+        }
         if out.iter().any(|i| i.url == url) {
             continue;
         }

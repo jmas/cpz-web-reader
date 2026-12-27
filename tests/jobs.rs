@@ -1170,3 +1170,38 @@ fn views_webp_and_opens_the_link_around_an_unsupported_image() {
     assert_eq!(d.title(), "Page Two");
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn a_card_image_opens_its_article_link() {
+    let _one = ONE.lock().unwrap();
+    let h = home("card-link");
+    let mut cards = String::new();
+    for i in 1..=5 {
+        cards.push_str(&format!(
+            r#"<div class="card"><div class="media"><img src="https://example.com/thumb{i}.jpg" alt="Card title {i}"></div><div class="body"><div class="title"><a href="https://example.com/post{i}">Card title {i}</a></div><div class="meta">News Author {i}</div><p>Some readable text for card {i} with enough words for Readability to keep this block.</p></div></div>"#
+        ));
+    }
+    let body = format!(
+        "<html><head><title>Home</title></head><body><main><div class=\"section\">{cards}</div></main></body></html>"
+    );
+    let curl = h.join("fake-card-curl");
+    let script = format!(
+        "#!/bin/sh\nout=''\nlast=''\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = '-o' ]; then out=\"$a\"; fi\n  prev=\"$a\"\n  last=\"$a\"\ndone\ncase \"$last\" in\n  *post1*) cat > \"$out\" <<'EOF'\n<!doctype html><html><head><title>Card Article</title></head><body><article><h1>Card Article</h1><p>Enough readable text for the linked article page in the test.</p></article></body></html>\nEOF\n    printf '200\\ttext/html; charset=utf-8\\thttps://example.com/post1\\n' ;;\n  *) cat > \"$out\" <<'EOF'\n{body}\nEOF\n    printf '200\\ttext/html; charset=utf-8\\thttps://example.com/home\\n' ;;\nesac\nexit 0\n",
+        body = body
+    );
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.frame();
+    d.keys("enter");
+    d.keys("type example.com/home");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Home");
+    d.keys("tab\nenter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Card Article");
+    let _ = fs::remove_dir_all(&h);
+}

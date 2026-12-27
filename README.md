@@ -30,7 +30,9 @@ you fill and submit simple HTML forms.
   Start. Clearing history clears the session Back and Forward stack too.
   Esc cancels a page load, and an error screen retries with `r`.
 - Links in the article can be clicked, or focused with Tab and opened with
-  Enter; Esc clears the focus. Tab starts at the first item on the current
+  Enter; Esc clears the focus. Listing cards keep their links: an image
+  beside its title link follows that article link, and titles dropped by
+  Readability are restored as links. Tab starts at the first item on the current
   screen, or after the current scroll when none are visible, and does the
   same when the focused item has scrolled away. Images show
   `[Image: alt]` and videos `[Video: title]` (or `[Image]` / `[Video]`

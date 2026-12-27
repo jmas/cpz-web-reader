@@ -722,12 +722,24 @@ impl WebReader {
         };
         match kind {
             MediaKind::Image => {
-                let idx = self
+                let found = self
                     .article
                     .as_ref()
                     .and_then(|a| a.images.iter().position(|i| i.url == url));
-                if let Some(idx) = idx {
-                    self.start_image(idx, cx);
+                if let Some(idx) = found {
+                    let wrapped = link.or_else(|| {
+                        self.article
+                            .as_ref()
+                            .and_then(|a| a.images.get(idx))
+                            .and_then(|i| i.link.clone())
+                    });
+                    if let Some(target) = wrapped.filter(|target| target != &url) {
+                        // A thumbnail linked to a page follows that link;
+                        // a self-linked image opens in the viewer.
+                        self.begin_navigate(target, true, false, cx);
+                    } else {
+                        self.start_image(idx, cx);
+                    }
                 } else if let Some(link) = link {
                     // Formats the viewer cannot decode are left out of the
                     // image list, but a wrapping link still opens.

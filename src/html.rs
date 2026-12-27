@@ -6,6 +6,8 @@
 
 use crate::url::resolve_url;
 use crate::videos::{encode_video_ref, is_direct_video, player_link};
+use dom_smoothie::dom_query::NodeId;
+use std::collections::HashMap;
 
 const MAX_NODES: usize = 60_000;
 const MAX_DEPTH: usize = 128;
@@ -203,6 +205,7 @@ pub fn readable_markdown(html: &str, url: &str) -> Option<(String, String)> {
         ..Default::default()
     };
     let doc = dom_smoothie::dom_query::Document::from(html.to_string());
+    let cards = card_image_links(&doc, url);
     for node in doc.select("video").nodes() {
         let title = node
             .attr("title")
@@ -261,7 +264,190 @@ pub fn readable_markdown(html: &str, url: &str) -> Option<(String, String)> {
     if md.is_empty() {
         return None;
     }
-    Some((clean_title(a.title.trim()), md))
+    Some((clean_title(a.title.trim()), restore_card_links(&md, &cards)))
+}
+
+/// An anchor whose text and URL describe one of the page's unwrapped images,
+/// usually a card image and its title link in the same container.
+struct CardLink {
+    text: String,
+    url: String,
+}
+
+fn card_image_links(
+    doc: &dom_smoothie::dom_query::Document,
+    base: &str,
+) -> HashMap<String, CardLink> {
+    let mut anchors: Vec<(String, String, Vec<NodeId>)> = Vec::new();
+    for node in doc.select("a").nodes() {
+        let Some(href) = node.attr("href") else {
+            continue;
+        };
+        let Some(url) = resolve_src(Some(base), href.as_ref()) else {
+            continue;
+        };
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            continue;
+        }
+        let text = collapse(&node.text());
+        if text.is_empty() {
+            continue;
+        }
+        let ancestors = node.ancestors(None);
+        if ancestors.iter().any(|p| {
+            p.node_name().is_some_and(|n| {
+                matches!(
+                    n.to_ascii_lowercase().as_str(),
+                    "nav" | "header" | "footer" | "aside" | "script" | "style" | "form"
+                )
+            })
+        }) {
+            continue;
+        }
+        anchors.push((text, url, ancestors.into_iter().map(|p| p.id).collect()));
+    }
+    let mut out: HashMap<String, CardLink> = HashMap::new();
+    for node in doc.select("img").nodes() {
+        if node
+            .ancestors(Some(4))
+            .iter()
+            .any(|p| p.node_name().is_some_and(|n| n.eq_ignore_ascii_case("a")))
+        {
+            continue;
+        }
+        let src = [
+            "src",
+            "data-src",
+            "data-lazy-src",
+            "data-original",
+            "data-lazy",
+            "data-url",
+        ]
+        .iter()
+        .find_map(|a| node.attr(a))
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+        let Some(url) = resolve_src(Some(base), &src) else {
+            continue;
+        };
+        let alt = collapse(
+            node.attr("alt")
+                .or_else(|| node.attr("title"))
+                .or_else(|| node.attr("aria-label"))
+                .as_deref()
+                .unwrap_or(""),
+        );
+        if alt.is_empty() {
+            continue;
+        }
+        let ancestors: Vec<NodeId> = node.ancestors(Some(5)).into_iter().map(|p| p.id).collect();
+        let mut best: Option<(&str, &str, u32)> = None;
+        for anc in ancestors {
+            for (text, href, anchor_anc) in &anchors {
+                if !anchor_anc.contains(&anc) {
+                    continue;
+                }
+                let score = title_similarity(&alt, text);
+                if score >= 60 && best.is_none_or(|(_, _, b)| score > b) {
+                    best = Some((text, href, score));
+                }
+            }
+            if best.is_some() {
+                break;
+            }
+        }
+        if let Some((text, href, _)) = best {
+            out.entry(url_key(&url)).or_insert_with(|| CardLink {
+                text: text.to_string(),
+                url: href.to_string(),
+            });
+        }
+    }
+    out
+}
+
+fn url_key(url: &str) -> String {
+    decode_entities(url)
+}
+
+fn title_tokens(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for ch in s.chars() {
+        if ch.is_alphanumeric() {
+            for l in ch.to_lowercase() {
+                cur.push(l);
+            }
+        } else if !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+pub(crate) fn title_similarity(a: &str, b: &str) -> u32 {
+    let ta = title_tokens(a);
+    let tb = title_tokens(b);
+    if ta.is_empty() || tb.is_empty() {
+        return 0;
+    }
+    let common = ta.iter().filter(|t| tb.iter().any(|u| u == *t)).count() as u32;
+    let total = ta.len().max(tb.len()) as u32;
+    common * 100 / total
+}
+
+fn parse_md_image(line: &str) -> Option<(String, String)> {
+    let t = line.trim();
+    if !t.starts_with("![") || !t.ends_with(')') {
+        return None;
+    }
+    let close = t.find("](")?;
+    Some((
+        decode_entities(&t[2..close]),
+        decode_entities(&t[close + 2..t.len() - 1]),
+    ))
+}
+
+fn escape_md_label(s: &str) -> String {
+    let mut out = String::new();
+    for ch in collapse(s).chars() {
+        match ch {
+            '[' | ']' => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn restore_card_links(md: &str, cards: &HashMap<String, CardLink>) -> String {
+    if cards.is_empty() {
+        return md.to_string();
+    }
+    let mut out = String::with_capacity(md.len() + 256);
+    for line in md.lines() {
+        let t = line.trim();
+        if let Some((alt, img_url)) = parse_md_image(t)
+            && let Some(card) = cards.get(&url_key(&img_url))
+        {
+            let same = title_tokens(&alt) == title_tokens(&card.text);
+            out.push_str(&format!("[{t}]({})", card.url));
+            if !same {
+                out.push_str(&format!(
+                    "\n\n[{}]({})",
+                    escape_md_label(&card.text),
+                    card.url
+                ));
+            }
+            out.push('\n');
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.trim().to_string()
 }
 
 /// Strips a tab title's site suffix: "Rust - Wikipedia" gives "Rust".
@@ -1069,6 +1255,65 @@ mod tests {
         let doc = crate::markdown::parse_markdown(&md, Some("https://example.com/"));
         assert_eq!(doc.media.len(), 2, "{md}");
         assert_eq!(doc.media[0].url, "https://example.com/clip.mp4");
+    }
+
+    #[test]
+    fn card_images_keep_the_link_of_their_title() {
+        let page = r#"<html><body><main><div class="section">
+            <div class="card">
+              <div class="media"><img src="/thumb1.jpg" alt="Card title 1"></div>
+              <div class="body">
+                <div class="title"><a href="/post1">Card title 1</a></div>
+                <div class="meta">News Author 1</div>
+                <p>Some readable text for card 1 with enough words for Readability to keep this block.</p>
+              </div>
+            </div>
+            <div class="card">
+              <div class="media"><img src="/thumb2.jpg" alt="Card title 2"></div>
+              <div class="body">
+                <div class="title"><a href="/post2">Card title 2</a></div>
+                <div class="meta">News Author 2</div>
+                <p>Some readable text for card 2 with enough words for Readability to keep this block.</p>
+              </div>
+            </div>
+            <div class="card">
+              <div class="media"><img src="/thumb3.jpg" alt="Card title 3"></div>
+              <div class="body">
+                <div class="title"><a href="/post3">Card title 3</a></div>
+                <div class="meta">News Author 3</div>
+                <p>Some readable text for card 3 with enough words for Readability to keep this block.</p>
+              </div>
+            </div>
+            <div class="card">
+              <div class="media"><img src="/thumb4.jpg" alt="Card title 4"></div>
+              <div class="body">
+                <div class="title"><a href="/post4">Card title 4</a></div>
+                <div class="meta">News Author 4</div>
+                <p>Some readable text for card 4 with enough words for Readability to keep this block.</p>
+              </div>
+            </div>
+            <div class="card">
+              <div class="media"><img src="/thumb5.jpg" alt="Card title 5"></div>
+              <div class="body">
+                <div class="title"><a href="/post5">Card title 5</a></div>
+                <div class="meta">News Author 5</div>
+                <p>Some readable text for card 5 with enough words for Readability to keep this block.</p>
+              </div>
+            </div>
+            </div></main></body></html>"#;
+        let (_, md) = readable_markdown(page, "https://example.com/").unwrap();
+        assert!(
+            md.contains(
+                "[![Card title 1](https://example.com/thumb1.jpg)](https://example.com/post1)"
+            ),
+            "{md}"
+        );
+        let doc = crate::markdown::parse_markdown(&md, Some("https://example.com/"));
+        assert_eq!(doc.media.len(), 5);
+        assert_eq!(
+            doc.media[0].link.as_deref(),
+            Some("https://example.com/post1")
+        );
     }
 
     #[test]
