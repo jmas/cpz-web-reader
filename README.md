@@ -78,10 +78,12 @@ you fill and submit simple HTML forms.
   clipboard, without Markdown markers or link URLs.
 - Find in page (`Ctrl+f`) tints matches, scrolls to the current one and
   steps with `n` and `p`; `Ctrl+Shift+f` clears it.
-- Google Search needs JavaScript and answers with a script-only shell; the
-  app says so and suggests Bing or DuckDuckGo instead of showing an empty
-  page. Cloudflare's browser check also needs JavaScript, and the app says
-  that instead of a bare 403.
+- Google News article links answer with a script-only shell; the app
+  resolves them through Google News's own decoding endpoint and opens the
+  publisher's page. Google Search needs JavaScript and answers with a
+  script-only shell; the app says so and suggests Bing or DuckDuckGo
+  instead of showing an empty page. Cloudflare's browser check also needs
+  JavaScript, and the app says that instead of a bare 403.
 - Images decode PNG, JPEG and WebP, including WebP alpha; an animated WebP
   shows its first frame. WebP images up to 16 million pixels are accepted.
 - Fetched pages and decoded images are kept in a fixed 32 MiB disk cache at

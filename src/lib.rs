@@ -7,6 +7,7 @@
 pub mod app;
 pub mod cache;
 pub mod forms;
+pub mod google_news;
 pub mod html;
 pub mod images;
 pub mod layout;

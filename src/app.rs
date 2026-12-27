@@ -2,6 +2,7 @@
 
 use crate::cache::DiskCache;
 use crate::forms::{Form, Kind as FieldKind, Method, extract_forms};
+use crate::google_news;
 use crate::html::{html_to_markdown, readable_or_fallback};
 use crate::images::{ImageRef, decode_image, extract_images};
 use crate::layout::{self, Layout, LinkTarget};
@@ -186,6 +187,12 @@ struct LinkEntry {
     title: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NavMode {
+    Page,
+    GoogleNewsResolve,
+}
+
 struct NavJob {
     id: Job,
     url: String,
@@ -194,6 +201,7 @@ struct NavJob {
     push_old: bool,
     reload: bool,
     cacheable: bool,
+    mode: NavMode,
 }
 
 struct PageMeta {
@@ -1985,6 +1993,7 @@ impl WebReader {
             push_old,
             reload,
             cacheable: post.is_none(),
+            mode: NavMode::Page,
         });
         self.nav_size = 0;
         self.nav_total = 0;
@@ -2166,6 +2175,59 @@ impl WebReader {
         cx.recent(path);
     }
 
+    /// Google News article links answer with a script shell. Post its id,
+    /// timestamp and signature to the batch endpoint to get the publisher URL.
+    fn start_google_news_resolve(
+        &mut self,
+        shell_url: &str,
+        meta: google_news::ArticleMeta,
+        push_old: bool,
+        reload: bool,
+        cx: &mut Cx,
+    ) {
+        let work = self.work_dir();
+        if let Err(e) = fs::create_dir_all(&work) {
+            cx.toast_tone(
+                Tone::Critical,
+                &format!("Couldn't prepare the request: {e}"),
+            );
+            return;
+        }
+        let temp = self.temp_path("resolve");
+        let temp_s = temp.to_string_lossy().into_owned();
+        let headers_s = header_path(&temp).to_string_lossy().into_owned();
+        let fmt = "%{http_code}\t%{content_type}\t%{url_effective}\n";
+        let mut args = self.request_args(Some(shell_url), true, None);
+        args.push("-H".into());
+        args.push("Content-Type: application/x-www-form-urlencoded;charset=UTF-8".into());
+        args.push("--data-binary".into());
+        args.push("@-".into());
+        args.push("-D".into());
+        args.push(headers_s);
+        args.push("-o".into());
+        args.push(temp_s);
+        args.push("-w".into());
+        args.push(fmt.into());
+        args.push("--".into());
+        args.push(google_news::batch_url(&meta));
+        let body = google_news::batch_body(&meta);
+        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        let job = cx.spawn_with_input(&argv, body.as_bytes());
+        self.nav_job = Some(NavJob {
+            id: job,
+            url: shell_url.to_string(),
+            temp,
+            lines: Vec::new(),
+            push_old,
+            reload,
+            cacheable: false,
+            mode: NavMode::GoogleNewsResolve,
+        });
+        self.nav_size = 0;
+        self.nav_total = 0;
+        self.sync_progress(cx);
+    }
+
     fn finish_nav(&mut self, j: NavJob, code: Option<i32>, cx: &mut Cx) {
         let cloudflare = cloudflare_challenge(&j.temp, &header_path(&j.temp));
         let _ = fs::remove_file(header_path(&j.temp));
@@ -2213,6 +2275,28 @@ impl WebReader {
                 return;
             }
         };
+        if j.mode == NavMode::GoogleNewsResolve {
+            let _ = fs::remove_file(&j.temp);
+            let body = String::from_utf8_lossy(&bytes);
+            if let Some(url) = google_news::decode_response(&body) {
+                self.begin_navigate(url, j.push_old, j.reload, cx);
+            } else if self.article.is_some() {
+                self.restore_article();
+                cx.toast_tone(Tone::Critical, "Couldn't resolve the Google News link.");
+            } else {
+                self.view = View::Error("Couldn't resolve the Google News link.".into());
+            }
+            return;
+        }
+        if host(&final_url) == "news.google.com"
+            && let Ok(text) = std::str::from_utf8(&bytes)
+            && let Some(meta) = google_news::article_meta(text)
+        {
+            let _ = fs::remove_file(&j.temp);
+            self.address = j.url.clone();
+            self.start_google_news_resolve(&final_url, meta, j.push_old, j.reload, cx);
+            return;
+        }
         let textual = ctype.is_empty()
             || ctype.contains("html")
             || ctype.starts_with("text/")

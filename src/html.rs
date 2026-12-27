@@ -810,11 +810,18 @@ impl Render<'_> {
                 });
                 match url {
                     Some(url) => {
+                        // An anchor may wrap block elements (news cards do).
+                        // Render its label flat so the Markdown link stays on
+                        // one line and the parser can open it.
+                        let mut sub = Render {
+                            dom: self.dom,
+                            base: self.base,
+                            out: String::new(),
+                        };
+                        sub.inline_children(id);
+                        let label = collapse(&sub.out);
                         self.out.push('[');
-                        self.inline_children(id);
-                        if self.out.ends_with(' ') {
-                            self.out.pop();
-                        }
+                        self.out.push_str(&label);
                         self.out.push_str("](");
                         self.out.push_str(&url);
                         self.out.push(')');
@@ -1317,6 +1324,20 @@ mod tests {
         assert!(md.contains("Section"), "{md}");
         assert!(!md.contains("Menu noise"), "{md}");
         assert!(!md.contains("Footer noise"), "{md}");
+    }
+
+    #[test]
+    fn anchors_wrapping_blocks_become_one_line_links() {
+        let page = r#"<html><body><main><a href="https://example.com/search?q=fog&amp;hl=uk"><div class="title">Fog warning</div><div class="body">Visibility 200 m.</div></a></main></body></html>"#;
+        let (_, md) = html_to_markdown(page, Some("https://news.google.com/"));
+        assert!(
+            md.contains("[Fog warning Visibility 200 m.](https://example.com/search?q=fog&hl=uk)"),
+            "{md}"
+        );
+        let doc = crate::markdown::parse_markdown(&md, Some("https://news.google.com/"));
+        assert_eq!(doc.links.len(), 1, "{md}");
+        assert_eq!(doc.links[0].url, "https://example.com/search?q=fog&hl=uk");
+        assert_eq!(doc.links[0].text, "Fog warning Visibility 200 m.");
     }
 
     #[test]

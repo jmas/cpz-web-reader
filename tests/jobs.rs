@@ -1276,3 +1276,63 @@ fn language_setting_changes_the_accept_language_header() {
     );
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn google_news_links_resolve_to_the_publisher() {
+    let _one = ONE.lock().unwrap();
+    let h = home("google-news");
+    let body_log = h.join("batch-body.txt");
+    let curl = h.join("fake-gnews-curl");
+    let script = r#"#!/bin/sh
+out=''
+prev=''
+last=''
+for a in "$@"; do
+  if [ "$prev" = '-o' ]; then out="$a"; fi
+  prev="$a"
+  last="$a"
+done
+case "$last" in
+  *batchexecute*)
+    cat > '{log}'
+    cat > "$out" <<'EOF'
+)]}'
+
+[["wrb.fr","Fbv4je","[\"garturlres\",\"https://publisher.example/story\",1]",null]]
+EOF
+    printf '200\tapplication/json\thttps://news.google.com/_/DotsSplashUi/data/batchexecute\n'
+    ;;
+  *news.google.com/read/FAKEID*)
+    cat > "$out" <<'EOF'
+<!doctype html><html><head><title>Google News</title></head><body><div data-n-a-id="FAKEID" data-n-a-sg="SIG" data-n-a-ts="1798393805"></div></body></html>
+EOF
+    printf '200\ttext/html; charset=utf-8\thttps://news.google.com/read/FAKEID?hl=uk\n'
+    ;;
+  *)
+    cat > "$out" <<'EOF'
+<!doctype html><html><head><title>Publisher Story</title></head><body><article><h1>Publisher Story</h1><p>Resolved article body text from the publisher.</p></article></body></html>
+EOF
+    printf '200\ttext/html; charset=utf-8\thttps://publisher.example/story\n'
+    ;;
+esac
+exit 0
+"#
+    .replace("{log}", &body_log.to_string_lossy());
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.frame();
+    d.keys("enter");
+    d.keys("type news.google.com/read/FAKEID?hl=uk");
+    d.keys("enter");
+    d.jobs(5000);
+    d.frame();
+    assert_eq!(d.title(), "Publisher Story");
+    let body = fs::read_to_string(&body_log).unwrap();
+    assert!(body.starts_with("f.req="), "{body}");
+    assert!(body.contains("Fbv4je"), "{body}");
+    assert!(body.contains("FAKEID"), "{body}");
+    assert!(body.contains("SIG"), "{body}");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    let _ = fs::remove_dir_all(&h);
+}
