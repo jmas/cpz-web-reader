@@ -60,7 +60,8 @@ you fill and submit simple HTML forms.
 - Bookmarks (`k` adds or removes the current page, `j` opens the list) and
   browser History (`h`) are kept in `~/.local/share/cpz-web-reader/`. The
   newest 200 pages stay in history, one per URL. Enter opens a row; in
-  Bookmarks `k` removes the selected one. In History, Delete (`Fn+Bksp`)
+  Bookmarks `k`, Delete (`Fn+Bksp`) or Remove on key 4 removes the selected
+  one. In History, Delete (`Fn+Bksp`)
   removes the selected row and Clear on key 4 clears the whole list after
   confirmation. The start screen has Address on key 4, plus chips for
   Bookmarks (`5`), Saved (`6`) and History (`7`), so saved pages open
@@ -103,7 +104,8 @@ you fill and submit simple HTML forms.
 | Ctrl+O, Ctrl+Shift+C | Open Downloads folder in Files; clear cache |
 | Esc | Cancel a load, clear link focus, back to the article or previous page, or the start screen |
 | r | Reload, Retry after an error, or reload Downloads |
-| 4 | Forms on an article; Clear in History; Cancel or Delete in Downloads |
+| Delete (Fn+Bksp) | Remove the selected bookmark or history entry, or delete a download |
+| 4 | Forms on an article; Remove in Bookmarks; Clear in History; Cancel or Delete in Downloads |
 | 5, 6, 7 | Links or Page, Saved or Reload, Address |
 | y | Copy page text to the clipboard |
 | 8 | Menu: Open address, Open file, Save page, Copy URL, Copy page text, Open clipboard URL, Back, Forward, Reload, Start page, Bookmark, Bookmarks, History, Clear history, Remove from history, Downloads, Delete download, Open Downloads folder, Cancel download, Clear cache, Links, Images, Videos, Forms, Find in page, Next link |

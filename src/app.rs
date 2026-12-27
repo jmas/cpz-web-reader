@@ -2832,6 +2832,13 @@ impl Page for WebReader {
                         .disabled(!self.can_next_image()),
                 ),
             View::Bookmarks => Bars::top()
+                .chip(
+                    4,
+                    Chip::new("trash-2", "Remove")
+                        .danger()
+                        .runs(CMD_BOOKMARK)
+                        .disabled(self.bookmarks.is_empty()),
+                )
                 .chip(5, self.back_chip())
                 .chip(6, chip(6, "clock", "History", CMD_HISTORY))
                 .chip(7, chip(7, "globe", "Address", CMD_ADDRESS)),
@@ -3358,11 +3365,15 @@ impl Page for WebReader {
                 }
             }
             View::Bookmarks => {
-                self.bookmarks_list.set_len(self.bookmarks.len());
-                if let Some(Action::Open(i)) = self.bookmarks_list.key(key)
-                    && let Some(entry) = self.bookmarks.get(i).cloned()
-                {
-                    self.open_entry(entry, cx);
+                if key == Key::Delete {
+                    self.remove_selected_bookmark(cx);
+                } else {
+                    self.bookmarks_list.set_len(self.bookmarks.len());
+                    if let Some(Action::Open(i)) = self.bookmarks_list.key(key)
+                        && let Some(entry) = self.bookmarks.get(i).cloned()
+                    {
+                        self.open_entry(entry, cx);
+                    }
                 }
             }
             View::History => {

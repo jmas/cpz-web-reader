@@ -235,3 +235,33 @@ fn start_address_chip_opens_the_address_dialog() {
     assert_eq!(d.dialog().map(|x| x.0), Some("Address"));
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn bookmarks_remove_the_selected_row_with_delete_or_chip() {
+    let h = home("bookmark-remove");
+    let data = h.join(".local/share/cpz-web-reader");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(
+        data.join("bookmarks.txt"),
+        "https://example.com/a\tExample A\nhttps://example.com/b\tExample B\n",
+    )
+    .unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()));
+    d.frame();
+    d.keys("j");
+    d.frame();
+    assert_eq!(d.title(), "Bookmarks");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    d.keys("delete");
+    d.frame();
+    assert_eq!(d.toast(), Some("Bookmark removed"));
+    assert_eq!(d.title(), "Bookmarks");
+    d.keys("4");
+    d.frame();
+    assert_eq!(d.toast(), Some("Bookmark removed"));
+    assert_eq!(d.title(), "Bookmarks");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    let saved = fs::read_to_string(data.join("bookmarks.txt")).unwrap();
+    assert_eq!(saved, "");
+    let _ = fs::remove_dir_all(&h);
+}
