@@ -165,6 +165,7 @@ pub struct WebReader {
     image_title: String,
     image_index: usize,
     image_source: Option<PathBuf>,
+    image_error: Option<String>,
     image_job: Option<ImageJob>,
 }
 
@@ -209,6 +210,7 @@ impl WebReader {
             image_title: String::new(),
             image_index: 0,
             image_source: None,
+            image_error: None,
             image_job: None,
         }
     }
@@ -518,6 +520,7 @@ impl WebReader {
         let job = cx.spawn(&argv);
         let title = img.label();
         self.image = None;
+        self.image_error = None;
         self.image_title = title.clone();
         self.image_index = idx;
         self.image_job = Some(ImageJob {
@@ -528,19 +531,22 @@ impl WebReader {
         self.view = View::Image;
     }
 
-    fn finish_image(&mut self, j: ImageJob, code: Option<i32>, cx: &mut Cx) {
-        if code != Some(0) {
+    fn finish_image(&mut self, j: ImageJob, _code: Option<i32>, cx: &mut Cx) {
+        let _ = cx;
+        if _code != Some(0) {
             let _ = fs::remove_file(&j.temp);
-            cx.toast_tone(Tone::Critical, "Couldn't load the image.");
-            self.view = View::Images;
+            self.image = None;
+            self.image_source = None;
+            self.image_error = Some("Couldn't load this image.".into());
             return;
         }
         let bytes = match read_capped(&j.temp, 10 * 1024 * 1024) {
             Ok(b) => b,
             Err(_) => {
                 let _ = fs::remove_file(&j.temp);
-                cx.toast_tone(Tone::Critical, "The image is too large.");
-                self.view = View::Images;
+                self.image = None;
+                self.image_source = None;
+                self.image_error = Some("The image is too large.".into());
                 return;
             }
         };
@@ -555,11 +561,13 @@ impl WebReader {
                 self.image = Some(img);
                 self.image_title = j.title;
                 self.image_source = Some(j.temp);
+                self.image_error = None;
             }
             Err(why) => {
                 let _ = fs::remove_file(&j.temp);
-                cx.toast_tone(Tone::Critical, &why);
-                self.view = View::Images;
+                self.image = None;
+                self.image_source = None;
+                self.image_error = Some(why);
             }
         }
     }
@@ -856,6 +864,7 @@ impl WebReader {
             let _ = fs::remove_file(p);
         }
         self.image = None;
+        self.image_error = None;
         self.image_title.clear();
     }
 
@@ -1682,6 +1691,14 @@ impl WebReader {
         if let Some(img) = &self.image {
             let (x, y) = crate::images::centre(area, img);
             ui.canvas().image(x, y, img);
+        } else if let Some(why) = &self.image_error {
+            ui.notice(
+                "triangle-alert",
+                Some(Tone::Critical),
+                "Image unavailable",
+                why,
+                &[],
+            );
         } else {
             let note = self.image_title.clone();
             ui.notice("file-image", None, "Opening the image", &note, &[]);

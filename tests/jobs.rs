@@ -375,13 +375,14 @@ fn lists_and_views_an_image() {
         <p>Some text around the picture so this page is readable by the extractor.</p>
         <img src="https://example.com/pic.png" alt="A picture">
         <img src="https://example.com/two.png" alt="Second picture">
+        <img src="https://example.com/broken" alt="Broken picture">
         </article></body></html>"#,
     )
     .unwrap();
     let icon = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("icon.png");
     let curl = h.join("fake-image-curl");
     let script = format!(
-        "#!/bin/sh\nout=''\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = '-o' ]; then shift; out=\"$1\"; fi\n  shift\ndone\ncp '{}' \"$out\"\nexit 0\n",
+        "#!/bin/sh\nout=''\nlast=''\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = '-o' ]; then shift; out=\"$1\"; fi\n  last=\"$1\"\n  shift\ndone\ncase \"$last\" in\n  *broken*) printf 'not an image' > \"$out\" ;;\n  *) cp '{}' \"$out\" ;;\nesac\nexit 0\n",
         icon.display()
     );
     fs::write(&curl, script).unwrap();
@@ -401,6 +402,16 @@ fn lists_and_views_an_image() {
     assert!(d.lint().is_empty(), "{:?}", d.lint());
     // Next and previous move through the gallery.
     d.keys("right");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Second picture");
+    // An unsupported or broken image stays in the gallery with a message.
+    d.keys("right");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Broken picture");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    d.keys("left");
     d.jobs(3000);
     d.frame();
     assert_eq!(d.title(), "Second picture");

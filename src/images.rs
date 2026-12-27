@@ -63,7 +63,23 @@ pub fn extract_images(html: &str, base: Option<&str>) -> Vec<ImageRef> {
             continue;
         };
         let lower = url.to_ascii_lowercase();
-        if lower.ends_with(".svg") || lower.ends_with(".ico") {
+        let path = lower.split(['?', '#']).next().unwrap_or(&lower);
+        let ext = path.rsplit('.').next().unwrap_or("");
+        if matches!(
+            ext,
+            "svg"
+                | "ico"
+                | "gif"
+                | "webp"
+                | "avif"
+                | "bmp"
+                | "tif"
+                | "tiff"
+                | "heic"
+                | "heif"
+                | "jxl"
+                | "apng"
+        ) {
             continue;
         }
         let small = ["width", "height"].iter().all(|a| {
@@ -272,6 +288,8 @@ mod tests {
             <img src="images/chart.png">
             <img src="/img/photo.jpg" alt="duplicate">
             <img src="/icon.svg" alt="vector">
+            <img src="/anim.gif" alt="gif">
+            <img src="/pic.webp" alt="webp">
             </article><nav><img src="/nav.png" alt="nav"></nav></body></html>"#;
         let imgs = extract_images(html, Some("https://example.com/page"));
         assert_eq!(imgs.len(), 2, "{imgs:?}");
