@@ -6,6 +6,7 @@ use crate::images::{ImageRef, decode_image, extract_images};
 use crate::layout::{self, Layout};
 use crate::markdown::{Doc, parse_markdown};
 use crate::url::{download_name, host, is_file_link, normalize_input};
+use crate::videos::{VideoRef, extract_videos};
 use gh0st_app::codes;
 use gh0st_app::gfx::theme::Theme;
 use gh0st_app::gfx::{Image, Rect};
@@ -46,6 +47,7 @@ const CMD_IMAGE_LINK: u32 = 37;
 const CMD_ZOOM_IN: u32 = 38;
 const CMD_ZOOM_OUT: u32 = 39;
 const CMD_ZOOM_FIT: u32 = 40;
+const CMD_VIDEOS: u32 = 41;
 
 /// Zoom steps relative to the fitted size.
 const ZOOMS: [f32; 8] = [1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0];
@@ -81,6 +83,7 @@ enum View {
     History,
     Images,
     Image,
+    Videos,
     Downloads,
     Error(String),
 }
@@ -93,6 +96,7 @@ struct Article {
     doc: Doc,
     forms: Vec<Form>,
     images: Vec<ImageRef>,
+    videos: Vec<VideoRef>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +127,7 @@ struct DownloadJob {
     name: String,
     temp: PathBuf,
     lines: Vec<String>,
+    open_after: bool,
 }
 
 struct ImageJob {
@@ -168,6 +173,7 @@ pub struct WebReader {
     history_list: List,
     picking: Option<(Pick, PickAction)>,
     images_list: List,
+    videos_list: List,
     image: Option<Image>,
     image_title: String,
     image_index: usize,
@@ -217,6 +223,7 @@ impl WebReader {
             history_list: List::stopping(),
             picking: None,
             images_list: List::stopping(),
+            videos_list: List::stopping(),
             image: None,
             image_title: String::new(),
             image_index: 0,
@@ -483,6 +490,35 @@ impl WebReader {
         self.article.as_ref().map_or(0, |a| a.images.len())
     }
 
+    fn article_videos(&self) -> usize {
+        self.article.as_ref().map_or(0, |a| a.videos.len())
+    }
+
+    fn show_videos(&mut self) {
+        if self.article_videos() == 0 {
+            return;
+        }
+        self.videos_list.select(0);
+        self.videos_list.set_len(self.article_videos());
+        self.view = View::Videos;
+    }
+
+    fn open_video(&mut self, idx: usize, cx: &mut Cx) {
+        let Some(v) = self
+            .article
+            .as_ref()
+            .and_then(|a| a.videos.get(idx))
+            .cloned()
+        else {
+            return;
+        };
+        if v.direct() {
+            self.start_download_mode(v.url, true, cx);
+        } else {
+            cx.toast_tone(Tone::Warning, "This video player needs JavaScript.");
+        }
+    }
+
     fn show_images(&mut self) {
         if self.article_images() == 0 {
             return;
@@ -732,6 +768,7 @@ impl WebReader {
             | View::History
             | View::Images
             | View::Image
+            | View::Videos
             | View::Downloads
             | View::Error(_) => true,
             _ => false,
@@ -768,7 +805,7 @@ impl WebReader {
                 self.view = View::Forms;
                 true
             }
-            View::Bookmarks | View::History | View::Images => {
+            View::Bookmarks | View::History | View::Images | View::Videos => {
                 self.view = if self.article.is_some() {
                     View::Article
                 } else {
@@ -1130,6 +1167,11 @@ impl WebReader {
                 .history_log
                 .get(self.history_list.selected())
                 .map(|e| e.url.clone()),
+            View::Videos => self
+                .article
+                .as_ref()
+                .and_then(|a| a.videos.get(self.videos_list.selected()))
+                .map(|v| v.url.clone()),
             _ => self.article.as_ref().and_then(|a| a.url.clone()),
         }
     }
@@ -1302,6 +1344,10 @@ impl WebReader {
     }
 
     fn start_download(&mut self, url: String, cx: &mut Cx) {
+        self.start_download_mode(url, false, cx);
+    }
+
+    fn start_download_mode(&mut self, url: String, open_after: bool, cx: &mut Cx) {
         if self.dl_job.is_some() {
             cx.toast("A download is already running");
             return;
@@ -1335,6 +1381,7 @@ impl WebReader {
             name,
             temp,
             lines: Vec::new(),
+            open_after,
         });
         self.reload_downloads();
         self.view = View::Downloads;
@@ -1402,6 +1449,11 @@ impl WebReader {
         } else {
             Vec::new()
         };
+        let videos = if is_html {
+            extract_videos(&text, None)
+        } else {
+            Vec::new()
+        };
         let (title, markdown) = if is_html {
             let (t, md) = html_to_markdown(&text, None);
             (if t.is_empty() { stem.clone() } else { t }, md)
@@ -1425,6 +1477,7 @@ impl WebReader {
             doc,
             forms,
             images,
+            videos,
         });
         self.history.clear();
         self.scroll.set(0);
@@ -1482,7 +1535,11 @@ impl WebReader {
             // A link that looked like a page answered with a file: save it.
             let name = download_name(&final_url);
             match self.save_temp_as(&j.temp, &name) {
-                Ok(saved) => {
+                Ok(path) => {
+                    let saved = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| name.clone());
                     self.reload_downloads();
                     self.view = View::Downloads;
                     cx.toast_tone(Tone::Ok, &format!("Saved {saved} to Downloads"));
@@ -1519,6 +1576,11 @@ impl WebReader {
         };
         let images = if is_html {
             extract_images(&text, Some(&final_url))
+        } else {
+            Vec::new()
+        };
+        let videos = if is_html {
+            extract_videos(&text, Some(&final_url))
         } else {
             Vec::new()
         };
@@ -1593,6 +1655,7 @@ impl WebReader {
             doc,
             forms,
             images,
+            videos,
         };
         if let Some(old) = self.article.take()
             && j.push_old
@@ -1608,23 +1671,27 @@ impl WebReader {
         self.ensure_layout();
     }
 
-    fn save_temp_as(&self, temp: &Path, name: &str) -> Result<String, String> {
+    fn save_temp_as(&self, temp: &Path, name: &str) -> Result<PathBuf, String> {
         let dir = self.downloads_dir();
         fs::create_dir_all(&dir).map_err(|e| format!("Couldn't create Downloads: {e}"))?;
         let final_path = unique_path(&dir, name);
         move_file(temp, &final_path).map_err(|e| format!("Couldn't save the file: {e}"))?;
-        Ok(final_path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| name.to_string()))
+        Ok(final_path)
     }
 
     fn finish_download(&mut self, j: DownloadJob, code: Option<i32>, cx: &mut Cx) {
         if code == Some(0) && j.temp.is_file() {
             match self.save_temp_as(&j.temp, &j.name) {
-                Ok(saved) => {
+                Ok(path) => {
+                    let saved = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| j.name.clone());
                     self.reload_downloads();
                     cx.toast_tone(Tone::Ok, &format!("Saved {saved} to Downloads"));
+                    if j.open_after {
+                        cx.open_file(&path);
+                    }
                 }
                 Err(why) => {
                     let _ = fs::remove_file(&j.temp);
@@ -1789,6 +1856,26 @@ impl WebReader {
         }
     }
 
+    fn draw_videos(&self, ui: &mut Ui) {
+        let Some(article) = &self.article else {
+            return;
+        };
+        if article.videos.is_empty() {
+            ui.message("play", "No videos on this page.");
+            return;
+        }
+        let labels: Vec<String> = article.videos.iter().map(|v| v.label()).collect();
+        let hosts: Vec<String> = article.videos.iter().map(|v| host(&v.url)).collect();
+        let rows: Vec<Row> = article
+            .videos
+            .iter()
+            .zip(&labels)
+            .zip(&hosts)
+            .map(|((_, label), h)| Row::link(label).value(h).icon("play"))
+            .collect();
+        ui.list(&self.videos_list, &rows);
+    }
+
     fn draw_downloads(&self, ui: &mut Ui) {
         if let Some(dl) = &self.dl_job {
             ui.progress(&format!("Saving {}", dl.name), None, 0);
@@ -1866,6 +1953,7 @@ impl Page for WebReader {
                     self.image_title.as_str()
                 }
             }
+            View::Videos => "Videos",
             View::Downloads => "Downloads",
             View::Error(_) => "Couldn't open",
         }
@@ -1879,6 +1967,7 @@ impl Page for WebReader {
             View::Bookmarks => "pin",
             View::History => "clock",
             View::Images | View::Image => "file-image",
+            View::Videos => "play",
             View::Downloads => "download",
             _ => APP_ICON,
         }
@@ -2038,6 +2127,10 @@ impl Page for WebReader {
                 .chip(5, self.back_chip())
                 .chip(6, chip(6, "pin", "Bookmarks", CMD_BOOKMARKS))
                 .chip(7, chip(7, "globe", "Address", CMD_ADDRESS)),
+            View::Videos => Bars::top()
+                .chip(5, self.back_chip())
+                .chip(6, chip(6, "download", "Saved", CMD_DOWNLOADS))
+                .chip(7, chip(7, "globe", "Address", CMD_ADDRESS)),
             View::Downloads => Bars::top()
                 .chip(5, self.back_chip())
                 .chip(6, chip(6, "refresh-cw", "Reload", CMD_RELOAD))
@@ -2140,6 +2233,12 @@ impl Page for WebReader {
                 .keys("i")
                 .opens()
                 .enabled(self.article_images() > 0),
+        );
+        c.add(
+            Command::action(CMD_VIDEOS, "Videos")
+                .keys("t")
+                .opens()
+                .enabled(self.article_videos() > 0),
         );
         c.add(Command::action(CMD_ARTICLE, "Article").keys_only());
         c.add(
@@ -2268,6 +2367,7 @@ impl Page for WebReader {
                 }
             }
             CMD_IMAGES => self.show_images(),
+            CMD_VIDEOS => self.show_videos(),
             CMD_FORMS => self.show_forms(),
             CMD_BOOKMARK => {
                 if matches!(self.view, View::Bookmarks) {
@@ -2424,6 +2524,12 @@ impl Page for WebReader {
                     self.start_image(i, cx);
                 }
             }
+            View::Videos => {
+                self.videos_list.set_len(self.article_videos());
+                if let Some(Action::Open(i)) = self.videos_list.key(key) {
+                    self.open_video(i, cx);
+                }
+            }
             View::Image => {
                 let zoomed = self.image_zoom > 0;
                 match key {
@@ -2469,6 +2575,7 @@ impl Page for WebReader {
             | View::History
             | View::Images
             | View::Image
+            | View::Videos
             | View::Downloads
             | View::Error(_) => {
                 self.go_back();
@@ -2508,6 +2615,7 @@ impl Page for WebReader {
             View::History => self.draw_history(ui),
             View::Images => self.draw_images(ui),
             View::Image => self.draw_image(ui),
+            View::Videos => self.draw_videos(ui),
             View::Downloads => self.draw_downloads(ui),
             View::Error(why) => {
                 ui.notice(

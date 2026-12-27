@@ -47,6 +47,7 @@ fn each_scene(mut each: impl FnMut(&str, &mut Driver)) {
         ("08-form", "m\nenter", 100),
         ("09-bookmarks", "j", 100),
         ("10-history", "h", 100),
+        ("11-videos", "t", 100),
     ];
     for &(name, keys, wait_ms) in scenes {
         let h = setup(name);
@@ -130,6 +131,7 @@ fn setup(name: &str) -> PathBuf {
 keep the text
 drop the rest</code></pre>
         <p>Open <a href="https://example.com/more.html">the next page</a> or use Address from key 7.</p>
+        <video src="https://example.com/field-demo.mp4" title="Field demo"></video>
         <form action="https://example.com/search" method="get" name="site-search">
           <label for="q">Search</label><input id="q" name="q" placeholder="Search the notes">
           <label><input type="checkbox" name="exact" value="1"> Exact match</label>

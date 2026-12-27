@@ -480,3 +480,39 @@ fn opens_the_link_wrapping_an_image() {
     assert!(d.lint().is_empty(), "{:?}", d.lint());
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn lists_a_video_and_opens_it_in_media_after_downloading() {
+    let _one = ONE.lock().unwrap();
+    let h = home("videos");
+    let page = h.join("clip.html");
+    fs::write(
+        &page,
+        r#"<!doctype html><html><head><title>Video page</title></head><body><article>
+        <h1>Video page</h1>
+        <p>Some text around the clip so the page is readable by the extractor.</p>
+        <video src="https://example.com/clip.mp4" title="Demo clip"></video>
+        </article></body></html>"#,
+    )
+    .unwrap();
+    let curl = h.join("fake-video-curl");
+    let script = "#!/bin/sh\nout=''\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = '-o' ]; then shift; out=\"$1\"; fi\n  shift\ndone\nprintf 'video-bytes' > \"$out\"\nexit 0\n";
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.open(&[page.as_path()]);
+    d.frame();
+    assert_eq!(d.title(), "Video page");
+    d.keys("t");
+    d.frame();
+    assert_eq!(d.title(), "Videos");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    let saved = h.join("Downloads/clip.mp4");
+    assert_eq!(fs::read(&saved).unwrap(), b"video-bytes");
+    let opened = d.opened_requests();
+    assert_eq!(opened.last().unwrap().1, saved);
+    let _ = fs::remove_dir_all(&h);
+}

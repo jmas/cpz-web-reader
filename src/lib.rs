@@ -11,3 +11,4 @@ pub mod images;
 pub mod layout;
 pub mod markdown;
 pub mod url;
+pub mod videos;

@@ -5,6 +5,7 @@
 //! with no Markdown meaning are unwrapped, so their text stays.
 
 use crate::url::resolve_url;
+use crate::videos::is_video_player_url;
 
 const MAX_NODES: usize = 60_000;
 const MAX_DEPTH: usize = 128;
@@ -180,6 +181,18 @@ pub fn readable_markdown(html: &str, url: &str) -> Option<(String, String)> {
         ..Default::default()
     };
     let doc = dom_smoothie::dom_query::Document::from(html.to_string());
+    for node in doc.select("video").nodes() {
+        node.replace_with_html("<p>[VIDEO]</p>");
+    }
+    let iframes: Vec<_> = doc.select("iframe").nodes().to_vec();
+    for node in iframes {
+        if node
+            .attr("src")
+            .is_some_and(|s| is_video_player_url(s.as_ref()))
+        {
+            node.replace_with_html("<p>[VIDEO]</p>");
+        }
+    }
     // Menus, infoboxes and edit controls are chrome, not readable text.
     for sel in [
         "script, style, noscript, template, svg, canvas, iframe, form, button, input, select, textarea, nav, footer, aside",
@@ -299,7 +312,12 @@ impl Render<'_> {
         match n.tag.as_str() {
             "script" | "style" | "noscript" | "template" | "svg" | "canvas" | "iframe" | "form"
             | "input" | "button" | "select" | "option" | "textarea" | "nav" | "footer"
-            | "aside" | "audio" | "video" | "source" | "track" | "map" | "object" | "embed" => {}
+            | "aside" | "audio" | "source" | "track" | "map" | "object" | "embed" => {}
+            "video" => {
+                self.block();
+                self.out.push_str("[VIDEO]\n");
+                self.block();
+            }
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                 let level = n.tag[1..].parse::<usize>().unwrap_or(1).clamp(1, 6);
                 self.block();
@@ -857,6 +875,19 @@ mod tests {
         assert!(md.contains("Section"), "{md}");
         assert!(!md.contains("Menu noise"), "{md}");
         assert!(!md.contains("Footer noise"), "{md}");
+    }
+
+    #[test]
+    fn video_players_become_a_placeholder() {
+        let page = r#"<html><body><article><h1>Watch</h1>
+            <p>Text before the clip in enough words for readability.</p>
+            <video src="/clip.mp4"></video>
+            <iframe src="https://www.youtube.com/embed/abc"></iframe>
+            <p>Text after the clip.</p></article></body></html>"#;
+        let (_, md) = readable_markdown(page, "https://example.com/").unwrap();
+        assert_eq!(md.matches("VIDEO").count(), 2, "{md}");
+        let (_, md) = html_to_markdown(page, Some("https://example.com/"));
+        assert!(md.contains("[VIDEO]"), "{md}");
     }
 
     #[test]

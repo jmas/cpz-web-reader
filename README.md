@@ -61,7 +61,7 @@ you fill and submit simple HTML forms.
 | Esc | Back to the article, the previous page, or the start screen |
 | 4 | Forms on an article |
 | 5, 6, 7 | Links or Page, Saved or Reload, Address |
-| 8 | Menu: Open address, Open file, Save page, Copy URL, Open clipboard URL, Back, Forward, Reload, Start page, Bookmark, Bookmarks, History, Downloads, Links, Images, Forms |
+| 8 | Menu: Open address, Open file, Save page, Copy URL, Open clipboard URL, Back, Forward, Reload, Start page, Bookmark, Bookmarks, History, Downloads, Links, Images, Videos, Forms |
 
 ## Build
 
