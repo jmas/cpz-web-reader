@@ -423,3 +423,39 @@ fn lists_and_views_an_image() {
     assert_eq!(d.title(), "Images");
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn opens_the_link_wrapping_an_image() {
+    let _one = ONE.lock().unwrap();
+    let h = home("image-link");
+    let page = h.join("linked.html");
+    fs::write(
+        &page,
+        r#"<!doctype html><html><head><title>Linked image</title></head><body><article>
+        <h1>Linked image</h1>
+        <p>Some text around the linked picture so the reader keeps this page.</p>
+        <a href="https://example.com/link-page"><img src="https://example.com/thumb.png" alt="Thumb"></a>
+        </article></body></html>"#,
+    )
+    .unwrap();
+    let icon = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("icon.png");
+    let curl = h.join("fake-link-curl");
+    let script = format!(
+        "#!/bin/sh\nout=''\nlast=''\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = '-o' ]; then shift; out=\"$1\"; fi\n  last=\"$1\"\n  shift\ndone\ncase \"$last\" in\n  *link-page*) cat > \"$out\" <<'EOF'\n<!doctype html><html><head><title>Linked Page</title></head><body><article><h1>Linked Page</h1><p>The linked page has enough words for the article reader to extract it.</p></article></body></html>\nEOF\n    printf '200\\ttext/html; charset=utf-8\\thttps://example.com/link-page\\n' ;;\n  *) cp '{}' \"$out\" ;;\nesac\nexit 0\n",
+        icon.display()
+    );
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.open(&[page.as_path()]);
+    d.frame();
+    d.keys("i");
+    d.frame();
+    assert_eq!(d.title(), "Images");
+    d.keys("4");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Linked Page");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    let _ = fs::remove_dir_all(&h);
+}

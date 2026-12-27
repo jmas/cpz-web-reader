@@ -42,6 +42,7 @@ const CMD_OPEN_CLIPBOARD: u32 = 33;
 const CMD_IMAGES: u32 = 34;
 const CMD_IMAGE_PREV: u32 = 35;
 const CMD_IMAGE_NEXT: u32 = 36;
+const CMD_IMAGE_LINK: u32 = 37;
 const CMD_SCROLL_UP: u32 = 20;
 const CMD_SCROLL_DOWN: u32 = 21;
 const CMD_PAGE_UP: u32 = 22;
@@ -864,6 +865,31 @@ impl WebReader {
 
     fn can_next_image(&self) -> bool {
         matches!(self.view, View::Image) && self.image_index + 1 < self.article_images()
+    }
+
+    fn current_image_link(&self) -> Option<String> {
+        match &self.view {
+            View::Image => self
+                .article
+                .as_ref()
+                .and_then(|a| a.images.get(self.image_index))
+                .and_then(|i| i.link.clone()),
+            View::Images => self
+                .article
+                .as_ref()
+                .and_then(|a| a.images.get(self.images_list.selected()))
+                .and_then(|i| i.link.clone()),
+            _ => None,
+        }
+    }
+
+    fn open_image_link(&mut self, cx: &mut Cx) {
+        let Some(url) = self.current_image_link() else {
+            cx.toast("This image has no link.");
+            return;
+        };
+        let push_old = self.article.is_some();
+        self.begin_navigate(url, push_old, false, cx);
     }
 
     fn step_image(&mut self, by: isize, cx: &mut Cx) {
@@ -1860,10 +1886,22 @@ impl Page for WebReader {
                 .chip(6, chip(6, "download", "Saved", CMD_DOWNLOADS))
                 .chip(7, chip(7, "globe", "Address", CMD_ADDRESS)),
             View::Images => Bars::top()
+                .chip(
+                    4,
+                    Chip::new("link", "Link")
+                        .runs(CMD_IMAGE_LINK)
+                        .disabled(self.current_image_link().is_none()),
+                )
                 .chip(5, self.back_chip())
                 .chip(6, chip(6, "link", "Links", CMD_LINKS))
                 .chip(7, chip(7, "globe", "Address", CMD_ADDRESS)),
             View::Image => Bars::top()
+                .chip(
+                    4,
+                    Chip::new("link", "Link")
+                        .runs(CMD_IMAGE_LINK)
+                        .disabled(self.current_image_link().is_none()),
+                )
                 .chip(
                     5,
                     Chip::new("chevron-left", "Prev")
@@ -2048,6 +2086,13 @@ impl Page for WebReader {
                     .keys_only(),
             );
         }
+        if matches!(self.view, View::Images | View::Image) {
+            c.add(
+                Command::action(CMD_IMAGE_LINK, "Open link")
+                    .opens()
+                    .enabled(self.current_image_link().is_some()),
+            );
+        }
         if matches!(self.view, View::Image) {
             c.add(
                 Command::action(CMD_IMAGE_PREV, "Previous image")
@@ -2075,6 +2120,7 @@ impl Page for WebReader {
             }
             CMD_IMAGE_PREV => self.step_image(-1, cx),
             CMD_IMAGE_NEXT => self.step_image(1, cx),
+            CMD_IMAGE_LINK => self.open_image_link(cx),
             CMD_COPY_URL => self.copy_url(cx),
             CMD_OPEN_CLIPBOARD => self.open_clipboard_url(cx),
             CMD_BACK => {

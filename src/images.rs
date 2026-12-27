@@ -10,6 +10,8 @@ use gh0st_app::gfx::geom::Rect;
 pub struct ImageRef {
     pub url: String,
     pub alt: String,
+    /// The `<a href>` wrapping this image, resolved to http(s), if any.
+    pub link: Option<String>,
 }
 
 impl ImageRef {
@@ -78,10 +80,25 @@ pub fn extract_images(html: &str, base: Option<&str>) -> Vec<ImageRef> {
             .or_else(|| node.attr("aria-label"))
             .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
             .unwrap_or_default();
+        let link = node
+            .ancestors(Some(6))
+            .into_iter()
+            .find(|a| a.node_name().is_some_and(|n| n.eq_ignore_ascii_case("a")))
+            .and_then(|a| a.attr("href").map(|h| h.trim().to_string()))
+            .and_then(|href| {
+                if href.starts_with('#') || href.starts_with("javascript:") {
+                    return None;
+                }
+                match base {
+                    Some(b) => resolve_url(b, &href),
+                    None => (href.starts_with("http://") || href.starts_with("https://"))
+                        .then_some(href),
+                }
+            });
         if out.iter().any(|i| i.url == url) {
             continue;
         }
-        out.push(ImageRef { url, alt });
+        out.push(ImageRef { url, alt, link });
         if out.len() >= 200 {
             break;
         }
@@ -251,7 +268,7 @@ mod tests {
         let html = r#"<html><body><article>
             <img src="data:image/png;base64,aaa" alt="inline">
             <img src="logo.png" width="24" height="24" alt="tiny">
-            <img src="/img/photo.jpg" alt="A photo">
+            <a href="/full/photo"><img src="/img/photo.jpg" alt="A photo"></a>
             <img src="images/chart.png">
             <img src="/img/photo.jpg" alt="duplicate">
             <img src="/icon.svg" alt="vector">
@@ -260,8 +277,13 @@ mod tests {
         assert_eq!(imgs.len(), 2, "{imgs:?}");
         assert_eq!(imgs[0].url, "https://example.com/img/photo.jpg");
         assert_eq!(imgs[0].label(), "A photo");
+        assert_eq!(
+            imgs[0].link.as_deref(),
+            Some("https://example.com/full/photo")
+        );
         assert_eq!(imgs[1].url, "https://example.com/images/chart.png");
         assert_eq!(imgs[1].label(), "https://example.com/images/chart.png");
+        assert_eq!(imgs[1].link, None);
     }
 
     #[test]
