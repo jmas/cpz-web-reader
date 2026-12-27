@@ -450,10 +450,8 @@ fn restore_card_links(md: &str, cards: &HashMap<String, CardLink>) -> String {
     out.trim().to_string()
 }
 
-/// True when extracted Markdown has no real prose paragraphs, only image
-/// placeholders or a few short captions. Readability sometimes picks such a
-/// sidebar block on a listing page.
-fn readable_is_thin(md: &str) -> bool {
+/// Longest prose line, number of substantial lines, and total prose size.
+fn readable_stats(md: &str) -> (usize, usize, usize) {
     use crate::markdown::{Block, parse_markdown};
     let doc = parse_markdown(md, None);
     let mut longest = 0usize;
@@ -463,7 +461,18 @@ fn readable_is_thin(md: &str) -> bool {
         let spans = match block {
             Block::Heading { spans, .. } | Block::Paragraph(spans) | Block::Quote(spans) => spans,
             Block::ListItem { spans, .. } => spans,
-            Block::Code(_) | Block::Rule => continue,
+            Block::Code(code) => {
+                let n = code.trim().chars().count();
+                if n > 0 {
+                    longest = longest.max(n);
+                    if n >= 90 {
+                        substantial += 1;
+                    }
+                    total += n;
+                }
+                continue;
+            }
+            Block::Rule => continue,
         };
         let text: String = spans
             .iter()
@@ -481,6 +490,14 @@ fn readable_is_thin(md: &str) -> bool {
         }
         total += n;
     }
+    (longest, substantial, total)
+}
+
+/// True when extracted Markdown has no real prose paragraphs, only image
+/// placeholders or a few short captions. Readability sometimes picks such a
+/// sidebar block on a listing page.
+fn readable_is_thin(md: &str) -> bool {
+    let (longest, substantial, total) = readable_stats(md);
     longest < 120 && substantial < 2 && total < 400
 }
 
@@ -488,34 +505,36 @@ fn readable_is_thin(md: &str) -> bool {
 /// picks a tiny wrong block (often an author bio on a listing page).
 pub fn readable_or_fallback(html: &str, url: &str) -> (String, String) {
     let readable = readable_markdown(html, url);
-    let suspicious = readable
-        .as_ref()
-        .is_none_or(|(_, md)| md.trim().is_empty() || readable_is_thin(md));
-    if !suspicious {
-        return readable.unwrap_or_default();
+    let Some((title, md)) = readable else {
+        return html_to_markdown(html, Some(url));
+    };
+    let stats = readable_stats(&md);
+    let thin = readable_is_thin(&md);
+    if !md.trim().is_empty() && !thin && stats.2 >= 3000 {
+        return (title, md);
     }
     let (fallback_title, fallback_md) = html_to_markdown(html, Some(url));
-    if let Some((title, md)) = readable {
-        let r_len = md.chars().count();
-        let f_len = fallback_md.chars().count();
-        if !md.trim().is_empty() && !(f_len > 1500 && f_len > r_len.saturating_mul(2)) {
+    if !md.trim().is_empty() && !thin {
+        let f_stats = readable_stats(&fallback_md);
+        let clearly_richer =
+            f_stats.2 > stats.2.saturating_mul(3) && f_stats.2 > stats.2.saturating_add(1000);
+        if !clearly_richer {
             return (title, md);
         }
-        let title = if title.trim().is_empty() {
-            fallback_title.clone()
-        } else {
-            title
-        };
-        // Drop the fallback title heading when the top bar already names it.
-        let prefix = format!("# {}", fallback_title.trim());
-        let body = fallback_md
-            .strip_prefix(&prefix)
-            .map(|rest| rest.trim_start_matches('\n').trim_start().to_string())
-            .filter(|rest| !rest.is_empty())
-            .unwrap_or(fallback_md);
-        return (title, body);
     }
-    (fallback_title, fallback_md)
+    let title = if title.trim().is_empty() {
+        fallback_title.clone()
+    } else {
+        title
+    };
+    // Drop the fallback title heading when the top bar already names it.
+    let prefix = format!("# {}", fallback_title.trim());
+    let body = fallback_md
+        .strip_prefix(&prefix)
+        .map(|rest| rest.trim_start_matches('\n').trim_start().to_string())
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(fallback_md);
+    (title, body)
 }
 
 /// Strips a tab title's site suffix: "Rust - Wikipedia" gives "Rust".
