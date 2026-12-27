@@ -6,13 +6,19 @@ use gh0st_app::gfx::font::Font;
 use gh0st_app::gfx::theme::Theme;
 use gh0st_app::gfx::{Canvas, Color, Rect};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LinkTarget {
+    Link(usize),
+    Media(usize),
+}
+
 #[derive(Clone)]
 pub struct Run {
     pub x: i32,
     pub text: String,
     pub font: Font,
     pub color: Color,
-    pub link: Option<usize>,
+    pub target: Option<LinkTarget>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,7 +47,7 @@ struct Part {
     text: String,
     font: Font,
     color: Color,
-    link: Option<usize>,
+    target: Option<LinkTarget>,
 }
 
 struct Word {
@@ -168,7 +174,7 @@ pub fn layout(doc: &Doc, t: &Theme, width: i32) -> Layout {
                                 text: chunk,
                                 font: t.f.mono,
                                 color: t.c.fg,
-                                link: None,
+                                target: None,
                             }],
                             h: t.m.note_h,
                             bar: false,
@@ -216,7 +222,7 @@ fn words(spans: &[Inline], t: &Theme, mode: Mode, base_color: Option<Color>) -> 
                         text: std::mem::take(&mut buf),
                         font,
                         color,
-                        link: sp.style.link,
+                        target: style_target(&sp.style),
                     });
                 }
                 if !cur.is_empty() {
@@ -233,7 +239,7 @@ fn words(spans: &[Inline], t: &Theme, mode: Mode, base_color: Option<Color>) -> 
                 text: buf,
                 font,
                 color,
-                link: sp.style.link,
+                target: style_target(&sp.style),
             });
         }
     }
@@ -241,6 +247,13 @@ fn words(spans: &[Inline], t: &Theme, mode: Mode, base_color: Option<Color>) -> 
         out.push(Word { parts: cur });
     }
     out
+}
+
+fn style_target(style: &crate::markdown::Style) -> Option<LinkTarget> {
+    style
+        .link
+        .map(LinkTarget::Link)
+        .or_else(|| style.media.map(LinkTarget::Media))
 }
 
 fn style_for(
@@ -256,7 +269,7 @@ fn style_for(
             } else {
                 t.f.body_bold
             };
-            let color = if style.link.is_some() {
+            let color = if style.link.is_some() || style.media.is_some() {
                 t.c.accent
             } else {
                 t.c.fg
@@ -264,7 +277,7 @@ fn style_for(
             (font, color)
         }
         Mode::Quote => {
-            let color = if style.link.is_some() {
+            let color = if style.link.is_some() || style.media.is_some() {
                 t.c.accent
             } else {
                 base_color.unwrap_or(t.c.soft())
@@ -277,7 +290,7 @@ fn style_for(
                 (t.f.mono, t.c.info)
             } else {
                 let font = if style.bold { t.f.body_bold } else { t.f.body };
-                let color = if style.link.is_some() {
+                let color = if style.link.is_some() || style.media.is_some() {
                     t.c.accent
                 } else {
                     base_color.unwrap_or(t.c.fg)
@@ -321,7 +334,7 @@ fn flow(
                         text: p.text.clone(),
                         font: p.font,
                         color: p.color,
-                        link: None,
+                        target: None,
                     });
                     *x += p.width + prefix_gap;
                 }
@@ -350,7 +363,7 @@ fn flow(
                     text: " ".to_string(),
                     font: primary,
                     color: t.c.fg,
-                    link: None,
+                    target: None,
                 });
                 x += space_w;
             }
@@ -361,7 +374,7 @@ fn flow(
                     text: part.text,
                     font: part.font,
                     color: part.color,
-                    link: part.link,
+                    target: part.target,
                 });
                 x += w;
             }
@@ -391,7 +404,7 @@ fn flow(
                                 text: std::mem::take(&mut buf),
                                 font: part.font,
                                 color: part.color,
-                                link: part.link,
+                                target: part.target,
                             });
                         }
                         lines.push(Line {
@@ -416,7 +429,7 @@ fn flow(
                         text: buf,
                         font: part.font,
                         color: part.color,
-                        link: part.link,
+                        target: part.target,
                     });
                 }
             }
@@ -473,7 +486,7 @@ pub fn draw(
     x: i32,
     r: Rect,
     scrollbar: bool,
-    focus: Option<usize>,
+    focus: Option<LinkTarget>,
     find: Option<(&str, usize)>,
 ) -> usize {
     let mut y = r.y;
@@ -495,7 +508,7 @@ pub fn draw(
                     let base = y + (line.h + run.font.cap()) / 2;
                     let sx = x + run.x;
                     let w = run.font.measure(&run.text);
-                    if run.link.is_some() && run.link == focus {
+                    if run.target.is_some() && run.target == focus {
                         c.fill(
                             Rect::new(sx, y + 2, w.max(1), (line.h - 4).max(2)),
                             mix(t.c.bg, t.c.accent, 70),
@@ -512,7 +525,7 @@ pub fn draw(
                         }
                     }
                     let end = run.font.draw(c, sx, base, &run.text, run.color);
-                    if run.link.is_some() {
+                    if run.target.is_some() {
                         c.hline(sx, end, base + 2, run.color);
                     }
                 }
@@ -535,7 +548,7 @@ pub fn draw(
 }
 
 /// Screen rectangles of link runs drawn with `first` at the top of `r`.
-pub fn link_hits(lines: &[Line], first: usize, x: i32, r: Rect) -> Vec<(Rect, usize)> {
+pub fn link_hits(lines: &[Line], first: usize, x: i32, r: Rect) -> Vec<(Rect, LinkTarget)> {
     let mut out = Vec::new();
     let mut y = r.y;
     for line in lines.iter().skip(first) {
@@ -544,7 +557,7 @@ pub fn link_hits(lines: &[Line], first: usize, x: i32, r: Rect) -> Vec<(Rect, us
         }
         if matches!(line.kind, Kind::Text | Kind::Code) {
             for run in &line.runs {
-                if let Some(id) = run.link {
+                if let Some(id) = run.target {
                     let w = run.font.measure(&run.text);
                     out.push((Rect::new(x + run.x, y, w.max(1), line.h), id));
                 }
@@ -555,11 +568,20 @@ pub fn link_hits(lines: &[Line], first: usize, x: i32, r: Rect) -> Vec<(Rect, us
     out
 }
 
-/// First line that draws link `id`.
-pub fn link_line(lines: &[Line], id: usize) -> Option<usize> {
-    lines
-        .iter()
-        .position(|l| l.runs.iter().any(|r| r.link == Some(id)))
+/// Every interactive target with the line it first appears on, in reading
+/// order.
+pub fn interactive_targets(lines: &[Line]) -> Vec<(usize, LinkTarget)> {
+    let mut out: Vec<(usize, LinkTarget)> = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        for run in &line.runs {
+            if let Some(t) = run.target
+                && !out.iter().any(|(_, x)| *x == t)
+            {
+                out.push((i, t));
+            }
+        }
+    }
+    out
 }
 
 fn line_text(line: &Line) -> String {

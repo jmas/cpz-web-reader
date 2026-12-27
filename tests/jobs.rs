@@ -777,6 +777,9 @@ fn cancels_a_page_load_and_retries_after_an_error() {
     d.keys("enter");
     d.keys("type example.com/slow");
     d.keys("enter");
+    d.frame();
+    assert_eq!(d.title(), "Web Reader");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
     d.keys("esc");
     d.frame();
     assert_eq!(d.toast(), Some("Loading cancelled"));
@@ -893,5 +896,77 @@ fn removes_one_history_entry() {
     assert!(d.lint().is_empty(), "{:?}", d.lint());
     let saved = h.join(".local/share/cpz-web-reader/history.txt");
     assert_eq!(fs::read_to_string(&saved).unwrap(), "");
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn tab_starts_at_a_link_on_screen_or_after_the_scroll() {
+    let _one = ONE.lock().unwrap();
+    let h = home("tab-scroll");
+    let page = h.join("long.md");
+    let mut body = String::from("# Top\n\n[First](https://example.com/a)\n\n");
+    for i in 1..=12 {
+        body.push_str(&format!(
+            "Filler paragraph {i} has enough words to take one or two lines on the small panel.\n\n"
+        ));
+    }
+    body.push_str("[Second](https://example.com/b)\n");
+    fs::write(&page, body).unwrap();
+    let curl = h.join("fake-tab-pages");
+    let script = "#!/bin/sh\nout=''\nlast=''\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = '-o' ]; then shift; out=\"$1\"; fi\n  last=\"$1\"\n  shift\ndone\ncase \"$last\" in\n  */b) title='Page B';;\n  *) title='Page A';;\nesac\ncat > \"$out\" <<EOF\n<!doctype html><html><head><title>$title</title></head><body><article><h1>$title</h1><p>Enough readable text for the article extractor to keep this page in the test.</p></article></body></html>\nEOF\nprintf '200\\ttext/html; charset=utf-8\\t%s\\n' \"$last\"\nexit 0\n";
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.open(&[page.as_path()]);
+    d.frame();
+    // With no link on screen, Tab starts from the next link after the scroll.
+    d.keys("x\nx\nx\nx\nx\nx\nx\nx");
+    d.frame();
+    d.keys("tab\nenter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Page B");
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn article_images_and_videos_open_from_their_text_placeholders() {
+    let _one = ONE.lock().unwrap();
+    let h = home("media-text");
+    let log = h.join("calls.txt");
+    let icon = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("icon.png");
+    let curl = h.join("fake-media-curl");
+    let script = format!(
+        "#!/bin/sh\nout=''\nlast=''\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = '-o' ]; then out=\"$a\"; fi\n  prev=\"$a\"\n  last=\"$a\"\ndone\nprintf '%s\\n' \"$last\" >> '{log}'\ncase \"$last\" in\n  *pic.png) cp '{icon}' \"$out\" ;;\n  *clip.mp4) printf 'clip-bytes' > \"$out\" ;;\n  *) cat > \"$out\" <<'EOF'\n<!doctype html><html><head><title>Gallery</title></head><body><article>\n<h1>Gallery</h1>\n<p>Some readable text around the pictures and the clip on this page.</p>\n<img src=\"https://example.com/pic.png\" alt=\"A nice photo\">\n<video title=\"Demo clip\" src=\"https://example.com/clip.mp4\"></video>\n<p>The end of the page has enough words for the article extractor.</p>\n</article></body></html>\nEOF\n  printf '200\\ttext/html; charset=utf-8\\thttps://example.com/gallery\\n' ;;\nesac\nexit 0\n",
+        log = log.display(),
+        icon = icon.display()
+    );
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.frame();
+    d.keys("enter");
+    d.keys("type example.com/gallery");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Gallery");
+    // The first media placeholder opens the image viewer.
+    d.keys("tab\nenter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "A nice photo");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    // Back to the article: the next placeholder downloads and opens the clip.
+    d.keys("esc\nesc");
+    d.frame();
+    assert_eq!(d.title(), "Gallery");
+    d.keys("tab\ntab\nenter");
+    d.jobs(3000);
+    d.frame();
+    let saved = h.join("Downloads/clip.mp4");
+    assert_eq!(fs::read(&saved).unwrap(), b"clip-bytes");
+    let opened = d.opened_requests();
+    assert_eq!(opened.last().unwrap().1, saved);
     let _ = fs::remove_dir_all(&h);
 }

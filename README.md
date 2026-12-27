@@ -26,11 +26,17 @@ you fill and submit simple HTML forms.
   Left/Right (`z`/`c`). Back and Forward return to the reading position on
   that page. Esc cancels a page load, and an error screen retries with `r`.
 - Links in the article can be clicked, or focused with Tab and opened with
-  Enter; Esc clears the focus. Links lists every link. File links download
+  Enter; Esc clears the focus. Tab starts at the first item on the current
+  screen, or after the current scroll when none are visible. Images show
+  `[Image: alt]` and videos `[Video: title]` (or `[Image]` / `[Video]`
+  without a label), highlighted like links and opened by click or Tab and
+  Enter. Links lists every link. File links download
   to `~/Downloads`; binary responses to page links are saved there too.
   Downloads lists the folder, newest first, and Enter opens a file in its
-  app; progress shows the bytes saved, `Ctrl+c` or Cancel on key 4 stops a
-  running download, `Ctrl+o` opens the folder in Files, and `x` or Delete
+  app; a moving progress bar shows loading and saving, with a percentage
+  when `Content-Length` is known, and the download label shows bytes saved.
+  `Ctrl+c` or Cancel on key 4 stops a running download, `Ctrl+o` opens the
+  folder in Files, and `x` or Delete
   on key 4 removes the selected file after a hold-to-confirm dialog. A
   duplicate name is saved with a numbered suffix and the toast explains it.
 - Forms lists every HTML form and is on the article's main bar on key 4.
@@ -73,7 +79,7 @@ you fill and submit simple HTML forms.
 | Up, Down | Scroll the article; move in lists |
 | Fn+L, Fn+M | A screen up or down |
 | Fn+K, Fn+N | Top or bottom of the article |
-| Tab, Enter | Focus the next article link, then open it |
+| Tab, Enter | Focus the next article link, image or video placeholder, then open it |
 | Ctrl+F, n, p, Ctrl+Shift+F | Find in page, next match, previous match, clear find |
 | Ctrl+O, Ctrl+Shift+C | Open Downloads folder in Files; clear cache |
 | Esc | Cancel a load, clear link focus, back to the article or previous page, or the start screen |

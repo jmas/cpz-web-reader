@@ -4,8 +4,8 @@ use crate::cache::DiskCache;
 use crate::forms::{Form, Kind as FieldKind, Method, extract_forms};
 use crate::html::{html_to_markdown, readable_markdown};
 use crate::images::{ImageRef, decode_image, extract_images};
-use crate::layout::{self, Layout};
-use crate::markdown::{Doc, parse_markdown};
+use crate::layout::{self, Layout, LinkTarget};
+use crate::markdown::{Doc, MediaKind, parse_markdown};
 use crate::url::{download_name, host, is_file_link, normalize_input};
 use crate::videos::{VideoRef, extract_videos};
 use gh0st_app::codes;
@@ -187,8 +187,8 @@ pub struct WebReader {
     scroll: Cell<usize>,
     visible_h: Cell<i32>,
     layout: RefCell<Option<(i32, Layout)>>,
-    link_rects: RefCell<Vec<(Rect, usize)>>,
-    article_focus_link: Option<usize>,
+    link_rects: RefCell<Vec<(Rect, LinkTarget)>>,
+    article_focus_link: Option<LinkTarget>,
     find_query: String,
     find_matches: Vec<usize>,
     find_pos: usize,
@@ -199,7 +199,13 @@ pub struct WebReader {
     orphan_jobs: Vec<(Job, Option<PathBuf>)>,
     dl_job: Option<DownloadJob>,
     dl_size: u64,
-    dl_timer: Option<Timer>,
+    dl_total: u64,
+    progress_timer: Option<Timer>,
+    phase: u8,
+    nav_size: u64,
+    nav_total: u64,
+    img_size: u64,
+    img_total: u64,
     downloads: Vec<DownloadItem>,
     dl_list: List,
     link_list: List,
@@ -264,7 +270,13 @@ impl WebReader {
             orphan_jobs: Vec::new(),
             dl_job: None,
             dl_size: 0,
-            dl_timer: None,
+            dl_total: 0,
+            progress_timer: None,
+            phase: 0,
+            nav_size: 0,
+            nav_total: 0,
+            img_size: 0,
+            img_total: 0,
             downloads: Vec::new(),
             dl_list: List::stopping(),
             link_list: List::stopping(),
@@ -651,30 +663,83 @@ impl WebReader {
     }
 
     fn focus_next_link(&mut self) {
-        let n = self.article_links();
-        if n == 0 {
-            return;
-        }
-        let next = match self.article_focus_link {
-            Some(i) if i + 1 < n => i + 1,
-            _ => 0,
-        };
-        self.article_focus_link = Some(next);
         self.ensure_layout();
-        let line = {
+        let (target, line) = {
             let cache = self.layout.borrow();
-            cache
-                .as_ref()
-                .and_then(|(_, lay)| layout::link_line(&lay.lines, next))
+            let Some((_, lay)) = &*cache else {
+                return;
+            };
+            let visible = self.visible_h.get().max(1);
+            let first = layout::clamp_first(&lay.lines, visible, self.scroll.get());
+            let end = first + layout::rows_on_screen(&lay.lines, first, visible);
+            let targets = layout::interactive_targets(&lay.lines);
+            if targets.is_empty() {
+                return;
+            }
+            let idx = match self.article_focus_link {
+                Some(cur) => targets
+                    .iter()
+                    .position(|(_, t)| *t == cur)
+                    .map(|i| (i + 1) % targets.len())
+                    .unwrap_or(0),
+                None => targets
+                    .iter()
+                    .position(|(l, _)| *l >= first && *l < end)
+                    .or_else(|| targets.iter().position(|(l, _)| *l >= first))
+                    .unwrap_or(0),
+            };
+            (targets[idx].1, targets[idx].0)
         };
-        if let Some(line) = line {
-            self.scroll_to(line.saturating_sub(1));
+        self.article_focus_link = Some(target);
+        self.scroll_to(line.saturating_sub(1));
+    }
+
+    fn activate_target(&mut self, target: LinkTarget, cx: &mut Cx) {
+        match target {
+            LinkTarget::Link(i) => self.open_link(i, cx),
+            LinkTarget::Media(i) => self.open_media(i, cx),
+        }
+    }
+
+    fn open_media(&mut self, media: usize, cx: &mut Cx) {
+        self.article_focus_link = None;
+        let Some((kind, url)) = self
+            .article
+            .as_ref()
+            .and_then(|a| a.doc.media.get(media))
+            .map(|m| (m.kind, m.url.clone()))
+        else {
+            return;
+        };
+        match kind {
+            MediaKind::Image => {
+                let idx = self
+                    .article
+                    .as_ref()
+                    .and_then(|a| a.images.iter().position(|i| i.url == url));
+                if let Some(idx) = idx {
+                    self.start_image(idx, cx);
+                } else {
+                    cx.toast_tone(Tone::Warning, "This image isn't available.");
+                }
+            }
+            MediaKind::Video => {
+                let idx = self
+                    .article
+                    .as_ref()
+                    .and_then(|a| a.videos.iter().position(|v| v.url == url));
+                if let Some(idx) = idx {
+                    self.open_video(idx, cx);
+                } else {
+                    cx.toast_tone(Tone::Warning, "This video isn't available.");
+                }
+            }
         }
     }
 
     fn open_focused_link(&mut self, cx: &mut Cx) {
-        if let Some(i) = self.article_focus_link {
-            self.open_link(i, cx);
+        if let Some(t) = self.article_focus_link {
+            self.activate_target(t, cx);
         }
     }
 
@@ -785,13 +850,52 @@ impl WebReader {
     fn cancel_download(&mut self, cx: &mut Cx) {
         if let Some(j) = self.dl_job.take() {
             self.orphan_jobs.push((j.id, Some(j.temp)));
-            if let Some(t) = self.dl_timer.take() {
-                cx.cancel(t);
-            }
             self.dl_size = 0;
+            self.dl_total = 0;
             self.reload_downloads();
             cx.toast("Download cancelled");
+            self.sync_progress(cx);
         }
+    }
+
+    fn sync_progress(&mut self, cx: &mut Cx) {
+        let want = cx.in_front()
+            && (self.nav_job.is_some() || self.image_job.is_some() || self.dl_job.is_some());
+        match (want, self.progress_timer) {
+            (true, None) => self.progress_timer = Some(cx.every(60)),
+            (false, Some(t)) => {
+                cx.cancel(t);
+                self.progress_timer = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn refresh_progress(&mut self) {
+        if let Some(j) = &self.nav_job {
+            self.nav_size = file_len(&j.temp);
+            self.nav_total = content_length(&header_path(&j.temp));
+        }
+        if let Some(j) = &self.image_job {
+            self.img_size = file_len(&j.temp);
+            self.img_total = content_length(&header_path(&j.temp));
+        }
+        if let Some(j) = &self.dl_job {
+            self.dl_size = file_len(&j.temp);
+            self.dl_total = content_length(&header_path(&j.temp));
+        }
+    }
+
+    fn nav_percent(&self) -> Option<u8> {
+        percent_of(self.nav_size, self.nav_total)
+    }
+
+    fn image_percent(&self) -> Option<u8> {
+        percent_of(self.img_size, self.img_total)
+    }
+
+    fn download_percent(&self) -> Option<u8> {
+        percent_of(self.dl_size, self.dl_total)
     }
 
     fn cancel_nav(&mut self, cx: &mut Cx) {
@@ -803,7 +907,10 @@ impl WebReader {
         } else {
             self.view = View::Start;
         }
+        self.nav_size = 0;
+        self.nav_total = 0;
         cx.toast("Loading cancelled");
+        self.sync_progress(cx);
     }
 
     fn start_image(&mut self, idx: usize, cx: &mut Cx) {
@@ -843,6 +950,9 @@ impl WebReader {
             false,
             Some("image/avif,image/webp,image/png,image/jpeg,image/*;q=0.9,*/*;q=0.8"),
         );
+        let headers_s = header_path(&temp).to_string_lossy().into_owned();
+        args.push("-D".into());
+        args.push(headers_s);
         args.extend([
             "--max-time".into(),
             "30".into(),
@@ -855,12 +965,15 @@ impl WebReader {
         ]);
         let argv: Vec<&str> = args.iter().map(String::as_str).collect();
         let job = cx.spawn(&argv);
+        self.img_size = 0;
+        self.img_total = 0;
         self.image_job = Some(ImageJob {
             id: job,
             url: img.url.clone(),
             title,
             temp,
         });
+        self.sync_progress(cx);
     }
 
     fn show_image_loading(&mut self, title: String, idx: usize) {
@@ -875,22 +988,27 @@ impl WebReader {
         self.view = View::Image;
     }
 
-    fn finish_image(&mut self, j: ImageJob, code: Option<i32>, _cx: &mut Cx) {
+    fn finish_image(&mut self, j: ImageJob, code: Option<i32>, cx: &mut Cx) {
+        let _ = fs::remove_file(header_path(&j.temp));
+        self.img_size = 0;
+        self.img_total = 0;
         if code != Some(0) {
-            let _ = fs::remove_file(&j.temp);
+            remove_job_file(&j.temp);
             self.image = None;
             self.image_source = None;
             self.image_error = Some("Couldn't load this image.".into());
+            self.sync_progress(cx);
             return;
         }
         self.present_image(j.temp, &j.url, j.title);
+        self.sync_progress(cx);
     }
 
     fn present_image(&mut self, temp: PathBuf, url: &str, title: String) {
         let bytes = match read_capped(&temp, 10 * 1024 * 1024) {
             Ok(b) => b,
             Err(_) => {
-                let _ = fs::remove_file(&temp);
+                remove_job_file(&temp);
                 self.image = None;
                 self.image_source = None;
                 self.image_error = Some("The image is too large.".into());
@@ -912,7 +1030,7 @@ impl WebReader {
                 self.image_error = None;
             }
             Err(why) => {
-                let _ = fs::remove_file(&temp);
+                remove_job_file(&temp);
                 self.image = None;
                 self.image_source = None;
                 self.image_error = Some(why);
@@ -1250,6 +1368,8 @@ impl WebReader {
         self.image_drag = None;
         self.zoom_text.clear();
         self.image_title.clear();
+        self.img_size = 0;
+        self.img_total = 0;
     }
 
     fn image_area(&self) -> (i32, i32) {
@@ -1665,6 +1785,9 @@ impl WebReader {
             args.push("--data-binary".into());
             args.push("@-".into());
         }
+        let headers_s = header_path(&temp).to_string_lossy().into_owned();
+        args.push("-D".into());
+        args.push(headers_s);
         args.push("-o".into());
         args.push(temp_s);
         args.push("-w".into());
@@ -1687,7 +1810,10 @@ impl WebReader {
             reload,
             cacheable: post.is_none(),
         });
+        self.nav_size = 0;
+        self.nav_total = 0;
         self.view = View::Loading;
+        self.sync_progress(cx);
     }
 
     fn start_download(&mut self, url: String, cx: &mut Cx) {
@@ -1719,6 +1845,9 @@ impl WebReader {
         let temp_s = temp.to_string_lossy().into_owned();
         let referer = self.article.as_ref().and_then(|a| a.url.clone());
         let mut args = self.request_args(referer.as_deref(), false, None);
+        let headers_s = header_path(&temp).to_string_lossy().into_owned();
+        args.push("-D".into());
+        args.push(headers_s);
         args.push("-o".into());
         args.push(temp_s);
         args.push("--".into());
@@ -1735,12 +1864,10 @@ impl WebReader {
             open_after,
         });
         self.dl_size = 0;
-        if let Some(t) = self.dl_timer.take() {
-            cx.cancel(t);
-        }
-        self.dl_timer = Some(cx.every(250));
+        self.dl_total = 0;
         self.reload_downloads();
         self.view = View::Downloads;
+        self.sync_progress(cx);
     }
 
     fn open_link(&mut self, idx: usize, cx: &mut Cx) {
@@ -1848,6 +1975,9 @@ impl WebReader {
     }
 
     fn finish_nav(&mut self, j: NavJob, code: Option<i32>, cx: &mut Cx) {
+        let _ = fs::remove_file(header_path(&j.temp));
+        self.nav_size = 0;
+        self.nav_total = 0;
         let meta = j.lines.iter().rev().find_map(|l| {
             let mut p = l.splitn(3, '\t');
             let status = p.next()?.trim().parse::<u32>().ok()?;
@@ -2077,10 +2207,9 @@ impl WebReader {
     }
 
     fn finish_download(&mut self, j: DownloadJob, code: Option<i32>, cx: &mut Cx) {
-        if let Some(t) = self.dl_timer.take() {
-            cx.cancel(t);
-        }
+        let _ = fs::remove_file(header_path(&j.temp));
         self.dl_size = 0;
+        self.dl_total = 0;
         if code == Some(0) && j.temp.is_file() {
             match self.save_temp_as(&j.temp, &j.name) {
                 Ok(path) => {
@@ -2102,12 +2231,12 @@ impl WebReader {
                     }
                 }
                 Err(why) => {
-                    let _ = fs::remove_file(&j.temp);
+                    remove_job_file(&j.temp);
                     cx.toast_tone(Tone::Critical, &why);
                 }
             }
         } else {
-            let _ = fs::remove_file(&j.temp);
+            remove_job_file(&j.temp);
             let mut why = curl_error(&j.lines, code, None);
             if code == Some(0) {
                 why = "The download didn't save a file.".into();
@@ -2276,8 +2405,8 @@ impl WebReader {
                 &[],
             );
         } else {
-            let note = self.image_title.clone();
-            ui.notice("file-image", None, "Opening the image", &note, &[]);
+            ui.progress("Opening the image", self.image_percent(), self.phase);
+            ui.keys(&[KeyHint::new("Esc", "cancel")]);
         }
     }
 
@@ -2303,12 +2432,15 @@ impl WebReader {
 
     fn draw_downloads(&self, ui: &mut Ui) {
         if let Some(dl) = &self.dl_job {
-            let label = if self.dl_size > 0 {
+            let pct = self.download_percent();
+            let label = if self.dl_total > 0 {
+                format!("Saving {}", dl.name)
+            } else if self.dl_size > 0 {
                 format!("Saving {} · {}", dl.name, format_size(self.dl_size))
             } else {
                 format!("Saving {}", dl.name)
             };
-            ui.progress(&label, None, 0);
+            ui.progress(&label, pct, self.phase);
         }
         if self.downloads.is_empty() {
             if self.dl_job.is_none() {
@@ -2825,7 +2957,7 @@ impl Page for WebReader {
                     .enabled(self.article_links() > 0),
             );
             c.add(
-                Command::action(CMD_OPEN_FOCUSED_LINK, "Open focused link")
+                Command::action(CMD_OPEN_FOCUSED_LINK, "Open focused link or media")
                     .enabled(self.article_focus_link.is_some()),
             );
         }
@@ -2969,6 +3101,7 @@ impl Page for WebReader {
             CMD_BOTTOM => self.scroll_to(self.max_first()),
             _ => {}
         }
+        self.sync_progress(cx);
     }
 
     fn answer(&mut self, id: u32, answer: Answer, cx: &mut Cx) {
@@ -3131,21 +3264,18 @@ impl Page for WebReader {
             }
             View::Loading => {}
         }
-        let _ = cx;
+        self.sync_progress(cx);
     }
 
     fn back(&mut self, cx: &mut Cx) -> bool {
-        match &self.view {
+        let out = match &self.view {
             View::Start => true,
             View::Loading => {
                 self.cancel_nav(cx);
                 false
             }
             View::Article => {
-                if self.article_focus_link.take().is_some() {
-                    return false;
-                }
-                if !self.go_back() {
+                if self.article_focus_link.take().is_none() && !self.go_back() {
                     self.view = View::Start;
                 }
                 false
@@ -3169,7 +3299,9 @@ impl Page for WebReader {
                 }
                 false
             }
-        }
+        };
+        self.sync_progress(cx);
+        out
     }
 
     fn can_back(&self) -> bool {
@@ -3188,18 +3320,13 @@ impl Page for WebReader {
                 );
             }
             View::Loading => {
-                let note = if self.address.is_empty() {
-                    String::new()
+                let label = if self.address.is_empty() {
+                    "Opening the page".to_string()
                 } else {
-                    host(&self.address)
+                    format!("Opening {}", host(&self.address))
                 };
-                ui.notice(
-                    "globe",
-                    None,
-                    "Opening the page",
-                    &note,
-                    &[("Esc", "cancel")],
-                );
+                ui.progress(&label, self.nav_percent(), self.phase);
+                ui.keys(&[KeyHint::new("Esc", "cancel")]);
             }
             View::Article => self.draw_article(ui),
             View::Links => self.draw_links(ui),
@@ -3259,10 +3386,11 @@ impl Page for WebReader {
         }
     }
 
-    fn uncovered(&mut self, _: &mut Cx) {
+    fn uncovered(&mut self, cx: &mut Cx) {
         if matches!(self.view, View::Downloads) {
             self.reload_downloads();
         }
+        self.sync_progress(cx);
     }
 
     fn job(&mut self, job: Job, event: JobEvent, cx: &mut Cx) {
@@ -3272,7 +3400,7 @@ impl Page for WebReader {
             {
                 let (_, temp) = self.orphan_jobs.remove(pos);
                 if let Some(p) = temp {
-                    let _ = fs::remove_file(p);
+                    remove_job_file(&p);
                 }
             }
             return;
@@ -3282,6 +3410,7 @@ impl Page for WebReader {
                 && let Some(j) = self.image_job.take()
             {
                 self.finish_image(j, code, cx);
+                self.sync_progress(cx);
             }
             return;
         }
@@ -3296,6 +3425,7 @@ impl Page for WebReader {
                     if let Some(j) = self.nav_job.take() {
                         self.finish_nav(j, code, cx);
                     }
+                    self.sync_progress(cx);
                 }
                 _ => {}
             }
@@ -3312,6 +3442,7 @@ impl Page for WebReader {
                     if let Some(j) = self.dl_job.take() {
                         self.finish_download(j, code, cx);
                     }
+                    self.sync_progress(cx);
                 }
                 _ => {}
             }
@@ -3358,9 +3489,9 @@ impl Page for WebReader {
                         .rev()
                         .find(|(r, _)| r.contains(e.x, e.y))
                         .map(|(_, id)| *id);
-                    if let Some(id) = hit {
-                        self.article_focus_link = Some(id);
-                        self.open_link(id, cx);
+                    if let Some(target) = hit {
+                        self.article_focus_link = Some(target);
+                        self.activate_target(target, cx);
                         return true;
                     }
                 }
@@ -3382,32 +3513,34 @@ impl Page for WebReader {
     }
 
     fn timer(&mut self, timer: Timer, cx: &mut Cx) {
-        if self.dl_timer == Some(timer) {
-            if let Some(j) = &self.dl_job {
-                self.dl_size = fs::metadata(&j.temp).map(|m| m.len()).unwrap_or(0);
-                cx.redraw();
-            } else if let Some(t) = self.dl_timer.take() {
-                cx.cancel(t);
+        if self.progress_timer == Some(timer) {
+            if self.nav_job.is_none() && self.image_job.is_none() && self.dl_job.is_none() {
+                cx.cancel(timer);
+                self.progress_timer = None;
+                return;
             }
+            self.phase = self.phase.wrapping_add(8);
+            self.refresh_progress();
+            cx.redraw();
         }
     }
 
     fn stop(&mut self, cx: &mut Cx) {
-        if let Some(t) = self.dl_timer.take() {
+        if let Some(t) = self.progress_timer.take() {
             cx.cancel(t);
         }
         if let Some(j) = self.nav_job.take() {
-            let _ = fs::remove_file(j.temp);
+            remove_job_file(&j.temp);
         }
         if let Some(j) = self.dl_job.take() {
-            let _ = fs::remove_file(j.temp);
+            remove_job_file(&j.temp);
         }
         if let Some(j) = self.image_job.take() {
-            let _ = fs::remove_file(j.temp);
+            remove_job_file(&j.temp);
         }
         for (_, temp) in self.orphan_jobs.drain(..) {
             if let Some(p) = temp {
-                let _ = fs::remove_file(p);
+                remove_job_file(&p);
             }
         }
         self.clear_image();
@@ -3595,6 +3728,50 @@ fn unique_path(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{stem}-{}", std::process::id()))
 }
 
+fn header_path(temp: &Path) -> PathBuf {
+    temp.with_extension("hdr")
+}
+
+fn remove_job_file(temp: &Path) {
+    let _ = fs::remove_file(temp);
+    let _ = fs::remove_file(header_path(temp));
+}
+
+fn file_len(path: &Path) -> u64 {
+    fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
+/// The final response's Content-Length from curl's header dump, or 0.
+fn content_length(headers: &Path) -> u64 {
+    let Ok(text) = fs::read_to_string(headers) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for line in text.lines() {
+        let t = line.trim_end();
+        if t.starts_with("HTTP/") {
+            total = 0;
+            continue;
+        }
+        let Some((key, value)) = t.split_once(':') else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case("content-length")
+            && let Ok(n) = value.trim().parse::<u64>()
+        {
+            total = n;
+        }
+    }
+    total
+}
+
+fn percent_of(size: u64, total: u64) -> Option<u8> {
+    size.min(total)
+        .saturating_mul(100)
+        .checked_div(total)
+        .map(|p| p.min(100) as u8)
+}
+
 fn format_size(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
@@ -3637,6 +3814,27 @@ mod tests {
         assert_eq!(icon_for("a.pdf"), "file-text");
         assert_eq!(icon_for("a.JPG"), "file-image");
         assert_eq!(icon_for("a.tar.gz"), "file-archive");
+    }
+
+    #[test]
+    fn parses_content_length_and_percentages() {
+        let dir =
+            std::env::temp_dir().join(format!("cpz-web-reader-headers-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("h.hdr");
+        fs::write(
+            &file,
+            "HTTP/1.1 302 Found\r\nContent-Length: 999\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 200\r\n",
+        )
+        .unwrap();
+        assert_eq!(content_length(&file), 200);
+        assert_eq!(percent_of(50, 200), Some(25));
+        assert_eq!(percent_of(250, 200), Some(100));
+        assert_eq!(percent_of(10, 0), None);
+        fs::write(&file, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n").unwrap();
+        assert_eq!(content_length(&file), 0);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

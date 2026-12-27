@@ -5,7 +5,7 @@
 //! with no Markdown meaning are unwrapped, so their text stays.
 
 use crate::url::resolve_url;
-use crate::videos::is_video_player_url;
+use crate::videos::{encode_video_ref, is_direct_video, player_link};
 
 const MAX_NODES: usize = 60_000;
 const MAX_DEPTH: usize = 128;
@@ -15,8 +15,22 @@ struct Node {
     tag: String,
     text: Option<String>,
     href: Option<String>,
+    src: Option<String>,
+    alt: Option<String>,
+    title: Option<String>,
+    aria_label: Option<String>,
     hidden: bool,
     children: Vec<usize>,
+}
+
+#[derive(Default)]
+struct Attrs {
+    href: Option<String>,
+    src: Option<String>,
+    alt: Option<String>,
+    title: Option<String>,
+    aria_label: Option<String>,
+    hidden: bool,
 }
 
 struct Dom {
@@ -30,18 +44,26 @@ impl Dom {
                 tag: String::new(),
                 text: None,
                 href: None,
+                src: None,
+                alt: None,
+                title: None,
+                aria_label: None,
                 hidden: false,
                 children: Vec::new(),
             }],
         }
     }
 
-    fn element(tag: &str, href: Option<String>, hidden: bool) -> Node {
+    fn element(tag: &str, attrs: Attrs) -> Node {
         Node {
             tag: tag.to_string(),
             text: None,
-            href,
-            hidden,
+            href: attrs.href,
+            src: attrs.src,
+            alt: attrs.alt,
+            title: attrs.title,
+            aria_label: attrs.aria_label,
+            hidden: attrs.hidden,
             children: Vec::new(),
         }
     }
@@ -182,15 +204,46 @@ pub fn readable_markdown(html: &str, url: &str) -> Option<(String, String)> {
     };
     let doc = dom_smoothie::dom_query::Document::from(html.to_string());
     for node in doc.select("video").nodes() {
-        node.replace_with_html("<p>[VIDEO]</p>");
+        let title = node
+            .attr("title")
+            .or_else(|| node.attr("aria-label"))
+            .map(|s| collapse(&s))
+            .unwrap_or_default();
+        let src = node
+            .attr("src")
+            .and_then(|s| resolve_src(Some(url), s.as_ref()))
+            .or_else(|| {
+                node.descendants().into_iter().find_map(|c| {
+                    c.node_name()
+                        .is_some_and(|n| n.eq_ignore_ascii_case("source"))
+                        .then(|| c.attr("src"))
+                        .flatten()
+                        .and_then(|s| resolve_src(Some(url), s.as_ref()))
+                })
+            });
+        let rep = match src {
+            Some(src) => video_anchor(&src, &title),
+            None => "<p>[Video]</p>".to_string(),
+        };
+        node.replace_with_html(rep);
     }
     let iframes: Vec<_> = doc.select("iframe").nodes().to_vec();
     for node in iframes {
-        if node
+        let Some(src) = node
             .attr("src")
-            .is_some_and(|s| is_video_player_url(s.as_ref()))
-        {
-            node.replace_with_html("<p>[VIDEO]</p>");
+            .and_then(|s| resolve_src(Some(url), s.as_ref()))
+        else {
+            continue;
+        };
+        let title = node
+            .attr("title")
+            .or_else(|| node.attr("aria-label"))
+            .map(|s| collapse(&s))
+            .unwrap_or_default();
+        if let Some((watch, _)) = player_link(&src) {
+            node.replace_with_html(video_anchor(&watch, &title));
+        } else if is_direct_video(&src) {
+            node.replace_with_html(video_anchor(&src, &title));
         }
     }
     // Menus, infoboxes and edit controls are chrome, not readable text.
@@ -224,6 +277,65 @@ fn clean_title(title: &str) -> String {
         }
     }
     t.to_string()
+}
+
+fn resolve_src(base: Option<&str>, raw: &str) -> Option<String> {
+    let src = raw.trim();
+    if src.is_empty()
+        || src.starts_with("data:")
+        || src.starts_with("blob:")
+        || src.starts_with("javascript:")
+    {
+        return None;
+    }
+    match base {
+        Some(b) => resolve_url(b, src),
+        None => {
+            (src.starts_with("http://") || src.starts_with("https://")).then(|| src.to_string())
+        }
+    }
+}
+
+fn clean_media_label(s: &str) -> String {
+    let mut out = String::new();
+    for ch in s.chars() {
+        match ch {
+            '[' | ']' | '\\' => out.push(' '),
+            c if c.is_whitespace() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn video_anchor(url: &str, title: &str) -> String {
+    let label = clean_media_label(title);
+    let label = if label.is_empty() { "Video" } else { &label };
+    format!(
+        "<p><a href=\"{}\">{}</a></p>",
+        encode_video_ref(url),
+        escape_html(label)
+    )
+}
+
+fn markdown_video(out: &mut String, url: &str, title: &str) {
+    let label = clean_media_label(title);
+    out.push('[');
+    if label.is_empty() {
+        out.push_str("Video");
+    } else {
+        out.push_str(&label);
+    }
+    out.push_str("](");
+    out.push_str(&encode_video_ref(url));
+    out.push(')');
 }
 
 /// Collapses runs of blank lines and trailing spaces, keeping code fences.
@@ -310,13 +422,61 @@ impl Render<'_> {
             return;
         }
         match n.tag.as_str() {
-            "script" | "style" | "noscript" | "template" | "svg" | "canvas" | "iframe" | "form"
-            | "input" | "button" | "select" | "option" | "textarea" | "nav" | "footer"
-            | "aside" | "audio" | "source" | "track" | "map" | "object" | "embed" => {}
+            "script" | "style" | "noscript" | "template" | "svg" | "canvas" | "form" | "input"
+            | "button" | "select" | "option" | "textarea" | "nav" | "footer" | "aside"
+            | "audio" | "source" | "track" | "map" | "object" | "embed" => {}
             "video" => {
+                let src = n
+                    .src
+                    .as_deref()
+                    .and_then(|s| resolve_src(self.base, s))
+                    .or_else(|| {
+                        self.dom.nodes[id].children.iter().find_map(|&c| {
+                            let cn = &self.dom.nodes[c];
+                            (cn.tag == "source")
+                                .then_some(cn.src.as_deref())
+                                .flatten()
+                                .and_then(|s| resolve_src(self.base, s))
+                        })
+                    });
+                let title = n.title.as_deref().or(n.aria_label.as_deref()).unwrap_or("");
                 self.block();
-                self.out.push_str("[VIDEO]\n");
+                match src {
+                    Some(url) => markdown_video(&mut self.out, &url, title),
+                    None => self.out.push_str("[Video]"),
+                }
+                self.out.push('\n');
                 self.block();
+            }
+            "iframe" => {
+                let src = n.src.as_deref().and_then(|s| resolve_src(self.base, s));
+                let title = n.title.as_deref().or(n.aria_label.as_deref()).unwrap_or("");
+                if let Some(src) = src {
+                    if let Some((watch, _)) = player_link(&src) {
+                        markdown_video(&mut self.out, &watch, title);
+                    } else if is_direct_video(&src) {
+                        markdown_video(&mut self.out, &src, title);
+                    }
+                }
+            }
+            "img" => {
+                let src = n.src.as_deref().and_then(|s| resolve_src(self.base, s));
+                let alt = clean_media_label(n.alt.as_deref().unwrap_or(""));
+                match src {
+                    Some(url) => {
+                        self.out.push_str("![");
+                        self.out.push_str(&alt);
+                        self.out.push_str("](");
+                        self.out.push_str(&url);
+                        self.out.push(')');
+                    }
+                    None if !alt.is_empty() => {
+                        self.out.push_str("[Image: ");
+                        self.out.push_str(&alt);
+                        self.out.push(']');
+                    }
+                    None => {}
+                }
             }
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                 let level = n.tag[1..].parse::<usize>().unwrap_or(1).clamp(1, 6);
@@ -389,7 +549,6 @@ impl Render<'_> {
                     None => self.inline_children(id),
                 }
             }
-            "img" => {}
             "blockquote" => {
                 let mut sub = Render {
                     dom: self.dom,
@@ -609,13 +768,14 @@ fn parse_html(input: &str) -> Dom {
             }
             continue;
         }
-        let (href, hidden) = attrs_of(attrs);
-        let hidden = hidden || stack.len() > 1 && dom.nodes[*stack.last().unwrap_or(&0)].hidden;
+        let mut parsed = attrs_of(attrs);
+        parsed.hidden =
+            parsed.hidden || stack.len() > 1 && dom.nodes[*stack.last().unwrap_or(&0)].hidden;
         if dom.nodes.len() >= MAX_NODES {
             continue;
         }
         let id = dom.nodes.len();
-        dom.nodes.push(Dom::element(&tag, href, hidden));
+        dom.nodes.push(Dom::element(&tag, parsed));
         let parent = *stack.last().unwrap_or(&0);
         dom.nodes[parent].children.push(id);
         let void = matches!(
@@ -676,12 +836,11 @@ fn find_ci(hay: &str, needle: &str, from: usize) -> Option<usize> {
     None
 }
 
-/// Reads `href`, `hidden` and `aria-hidden`.
-fn attrs_of(attrs: &str) -> (Option<String>, bool) {
+/// Reads the attributes the converter keeps.
+fn attrs_of(attrs: &str) -> Attrs {
     let b = attrs.as_bytes();
     let mut i = 0usize;
-    let mut href = None;
-    let mut hidden = false;
+    let mut out = Attrs::default();
     while i < b.len() {
         while i < b.len() && (b[i].is_ascii_whitespace() || b[i] == b'/') {
             i += 1;
@@ -723,13 +882,19 @@ fn attrs_of(attrs: &str) -> (Option<String>, bool) {
             }
         }
         if name == "hidden" || (name == "aria-hidden" && value.eq_ignore_ascii_case("true")) {
-            hidden = true;
+            out.hidden = true;
         }
-        if name == "href" && href.is_none() {
-            href = Some(decode_entities(&value));
+        let decoded = decode_entities(&value);
+        match name.as_str() {
+            "href" if out.href.is_none() => out.href = Some(decoded),
+            "src" if out.src.is_none() => out.src = Some(decoded),
+            "alt" if out.alt.is_none() => out.alt = Some(decoded),
+            "title" if out.title.is_none() => out.title = Some(decoded),
+            "aria-label" if out.aria_label.is_none() => out.aria_label = Some(decoded),
+            _ => {}
         }
     }
-    (href, hidden)
+    out
 }
 
 fn add_text(dom: &mut Dom, stack: &[usize], text: &str) {
@@ -742,6 +907,10 @@ fn add_text(dom: &mut Dom, stack: &[usize], text: &str) {
         tag: String::new(),
         text: Some(text.to_string()),
         href: None,
+        src: None,
+        alt: None,
+        title: None,
+        aria_label: None,
         hidden: false,
         children: Vec::new(),
     });
@@ -881,13 +1050,25 @@ mod tests {
     fn video_players_become_a_placeholder() {
         let page = r#"<html><body><article><h1>Watch</h1>
             <p>Text before the clip in enough words for readability.</p>
-            <video src="/clip.mp4"></video>
+            <video title="Demo clip" src="/clip.mp4"></video>
             <iframe src="https://www.youtube.com/embed/abc"></iframe>
             <p>Text after the clip.</p></article></body></html>"#;
         let (_, md) = readable_markdown(page, "https://example.com/").unwrap();
-        assert_eq!(md.matches("VIDEO").count(), 2, "{md}");
+        assert!(
+            md.contains("gh0st-video:https://example.com/clip.mp4"),
+            "{md}"
+        );
+        assert!(
+            md.contains("gh0st-video:https://www.youtube.com/watch?v=abc"),
+            "{md}"
+        );
+        let doc = crate::markdown::parse_markdown(&md, Some("https://example.com/"));
+        assert_eq!(doc.media.len(), 2, "{md}");
+        assert_eq!(doc.media[0].label, "Demo clip");
         let (_, md) = html_to_markdown(page, Some("https://example.com/"));
-        assert!(md.contains("[VIDEO]"), "{md}");
+        let doc = crate::markdown::parse_markdown(&md, Some("https://example.com/"));
+        assert_eq!(doc.media.len(), 2, "{md}");
+        assert_eq!(doc.media[0].url, "https://example.com/clip.mp4");
     }
 
     #[test]
