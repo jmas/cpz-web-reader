@@ -200,3 +200,27 @@ fn finds_text_and_steps_through_matches() {
     assert!(d.lint().is_empty(), "{:?}", d.lint());
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn copies_the_page_as_plain_text() {
+    let h = home("copy-text");
+    let page = h.join("notes.md");
+    fs::write(
+        &page,
+        "# Notes\n\nRead the [article](https://example.com/a) and **rest**.\n\n- one\n- two\n",
+    )
+    .unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()));
+    d.open(&[page.as_path()]);
+    d.frame();
+    d.keys("y");
+    assert_eq!(
+        d.clipboard(),
+        Some(
+            b"Notes\n\nRead the article and rest.\n\n\xe2\x80\xa2 one\n\n\xe2\x80\xa2 two"
+                .as_slice()
+        )
+    );
+    assert_eq!(d.toast(), Some("Page text copied"));
+    let _ = fs::remove_dir_all(&h);
+}

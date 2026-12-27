@@ -65,6 +65,7 @@ const CMD_OPEN_FOLDER: u32 = 50;
 const CMD_CANCEL_DOWNLOAD: u32 = 51;
 const CMD_NEXT_LINK: u32 = 52;
 const CMD_OPEN_FOCUSED_LINK: u32 = 53;
+const CMD_COPY_TEXT: u32 = 54;
 
 /// Zoom steps relative to the fitted size.
 const ZOOMS: [f32; 8] = [1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0];
@@ -1722,6 +1723,23 @@ impl WebReader {
         }
     }
 
+    fn copy_page_text(&mut self, cx: &mut Cx) {
+        let Some(text) = self
+            .article
+            .as_ref()
+            .map(|a| a.doc.plain_text())
+            .filter(|t| !t.trim().is_empty())
+        else {
+            cx.toast("No page text to copy");
+            return;
+        };
+        if cx.copy(text.as_bytes()) {
+            cx.toast("Page text copied");
+        } else {
+            cx.toast_tone(Tone::Critical, "Couldn't copy the page text.");
+        }
+    }
+
     fn open_clipboard_url(&mut self, cx: &mut Cx) {
         let Some(bytes) = cx.paste() else {
             cx.toast("The clipboard has no web address.");
@@ -2890,6 +2908,15 @@ impl Page for WebReader {
                 .enabled(self.current_url().is_some()),
         );
         c.add(
+            Command::action(CMD_COPY_TEXT, "Copy page text")
+                .keys("y")
+                .enabled(
+                    self.article
+                        .as_ref()
+                        .is_some_and(|a| !a.markdown.trim().is_empty()),
+                ),
+        );
+        c.add(
             Command::action(CMD_OPEN_CLIPBOARD, "Open clipboard URL")
                 .keys("v")
                 .enabled(!matches!(self.view, View::Loading)),
@@ -3131,6 +3158,7 @@ impl Page for WebReader {
             CMD_ZOOM_OUT => self.set_zoom(self.image_zoom.saturating_sub(1), cx),
             CMD_ZOOM_FIT => self.set_zoom(0, cx),
             CMD_COPY_URL => self.copy_url(cx),
+            CMD_COPY_TEXT => self.copy_page_text(cx),
             CMD_OPEN_CLIPBOARD => self.open_clipboard_url(cx),
             CMD_BACK => {
                 self.go_back();

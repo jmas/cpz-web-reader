@@ -67,6 +67,36 @@ pub struct Doc {
 }
 
 impl Doc {
+    /// The readable page as plain text, without Markdown syntax or URLs.
+    pub fn plain_text(&self) -> String {
+        let mut out = String::new();
+        let mut push = |text: String| {
+            let text = text.trim();
+            if text.is_empty() {
+                return;
+            }
+            if !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            out.push_str(text);
+        };
+        for block in &self.blocks {
+            match block {
+                Block::Heading { spans, .. } | Block::Paragraph(spans) | Block::Quote(spans) => {
+                    let text: String = spans.iter().map(|s| s.text.as_str()).collect();
+                    push(text);
+                }
+                Block::ListItem { marker, spans, .. } => {
+                    let text: String = spans.iter().map(|s| s.text.as_str()).collect();
+                    push(format!("{marker} {text}"));
+                }
+                Block::Code(code) => push(code.clone()),
+                Block::Rule => {}
+            }
+        }
+        out
+    }
+
     /// Plain text of all blocks, for checking whether anything was read.
     pub fn is_empty(&self) -> bool {
         self.blocks.iter().all(|b| match b {
@@ -691,6 +721,18 @@ mod tests {
         assert!(text.contains("Rust"));
         assert!(text.contains("[Image: Logo]"), "{text}");
         assert!(!text.contains("edit"));
+    }
+
+    #[test]
+    fn plain_text_has_no_markup_or_urls() {
+        let doc = parse_markdown(
+            "# Title\n\nHello [link](https://e.test/a) and **bold** text.\n\n- one\n- two\n\n> quoted\n\n```\nlet x = 1;\n```\n\n---",
+            Some("https://e.test/"),
+        );
+        assert_eq!(
+            doc.plain_text(),
+            "Title\n\nHello link and bold text.\n\n• one\n\n• two\n\nquoted\n\nlet x = 1;"
+        );
     }
 
     #[test]

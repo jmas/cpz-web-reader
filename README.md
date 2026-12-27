@@ -69,6 +69,8 @@ you fill and submit simple HTML forms.
 - Save page (`s`) asks Files where to save the current document, defaulting
   to the page title with `.md`, and writes its readable Markdown. Open it
   again with `o`, `gh0st open`, or the desktop entry.
+- Copy page text (`y`) puts the readable page as plain text on the shared
+  clipboard, without Markdown markers or link URLs.
 - Find in page (`Ctrl+f`) tints matches, scrolls to the current one and
   steps with `n` and `p`; `Ctrl+Shift+f` clears it.
 - Google Search needs JavaScript and answers with a script-only shell; the
@@ -101,7 +103,8 @@ you fill and submit simple HTML forms.
 | r | Reload, Retry after an error, or reload Downloads |
 | 4 | Forms on an article; Clear in History; Cancel or Delete in Downloads |
 | 5, 6, 7 | Links or Page, Saved or Reload, Address |
-| 8 | Menu: Open address, Open file, Save page, Copy URL, Open clipboard URL, Back, Forward, Reload, Start page, Bookmark, Bookmarks, History, Clear history, Remove from history, Downloads, Delete download, Open Downloads folder, Cancel download, Clear cache, Links, Images, Videos, Forms, Find in page, Next link |
+| y | Copy page text to the clipboard |
+| 8 | Menu: Open address, Open file, Save page, Copy URL, Copy page text, Open clipboard URL, Back, Forward, Reload, Start page, Bookmark, Bookmarks, History, Clear history, Remove from history, Downloads, Delete download, Open Downloads folder, Cancel download, Clear cache, Links, Images, Videos, Forms, Find in page, Next link |
 
 ## Build
 
