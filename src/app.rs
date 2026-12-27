@@ -1,5 +1,6 @@
 //! Web Reader's one page: address, article, links and downloads.
 
+use crate::cache::DiskCache;
 use crate::forms::{Form, Kind as FieldKind, Method, extract_forms};
 use crate::html::{html_to_markdown, readable_markdown};
 use crate::images::{ImageRef, decode_image, extract_images};
@@ -22,6 +23,8 @@ const APP_ICON: &str = "globe";
 const KEY_ADDRESS: &str = "cpz-web-reader.address";
 const ASK_ADDRESS: u32 = 1;
 const ASK_FIELD: u32 = 2;
+const ASK_CLEAR_HISTORY: u32 = 3;
+const ASK_DELETE_DOWNLOAD: u32 = 4;
 
 const CMD_ADDRESS: u32 = 10;
 const CMD_DOWNLOADS: u32 = 11;
@@ -48,6 +51,8 @@ const CMD_ZOOM_IN: u32 = 38;
 const CMD_ZOOM_OUT: u32 = 39;
 const CMD_ZOOM_FIT: u32 = 40;
 const CMD_VIDEOS: u32 = 41;
+const CMD_CLEAR_HISTORY: u32 = 42;
+const CMD_DELETE_DOWNLOAD: u32 = 43;
 
 /// Zoom steps relative to the fitted size.
 const ZOOMS: [f32; 8] = [1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0];
@@ -119,6 +124,15 @@ struct NavJob {
     lines: Vec<String>,
     push_old: bool,
     reload: bool,
+    cacheable: bool,
+}
+
+struct PageMeta {
+    final_url: String,
+    ctype: String,
+    push_old: bool,
+    reload: bool,
+    cache_key: Option<String>,
 }
 
 struct DownloadJob {
@@ -132,6 +146,7 @@ struct DownloadJob {
 
 struct ImageJob {
     id: Job,
+    url: String,
     title: String,
     temp: PathBuf,
 }
@@ -147,6 +162,7 @@ struct DownloadItem {
 
 pub struct WebReader {
     home: PathBuf,
+    cache: DiskCache,
     curl: String,
     view: View,
     article: Option<Article>,
@@ -195,8 +211,10 @@ impl WebReader {
     }
 
     pub fn with_home(home: PathBuf) -> WebReader {
+        let cache = DiskCache::new(&home);
         WebReader {
             home,
+            cache,
             curl: "curl".to_string(),
             view: View::Start,
             article: None,
@@ -369,6 +387,58 @@ impl WebReader {
             self.history_list.select(0);
         }
         self.view = View::History;
+    }
+
+    fn ask_clear_history(&mut self, cx: &mut Cx) {
+        if self.history_log.is_empty() {
+            return;
+        }
+        cx.ask(
+            ASK_CLEAR_HISTORY,
+            Dialog::confirm("Clear history?", "The page list goes. Bookmarks stay.")
+                .yes("clear")
+                .danger(),
+        );
+    }
+
+    fn ask_delete_download(&mut self, cx: &mut Cx) {
+        let i = self.dl_list.selected();
+        let Some(item) = self.downloads.get(i).cloned() else {
+            return;
+        };
+        cx.ask(
+            ASK_DELETE_DOWNLOAD,
+            Dialog::confirm(
+                "Delete download?",
+                &format!("{}. This can't be undone.", item.name),
+            )
+            .yes("delete")
+            .danger()
+            .hold(),
+        );
+    }
+
+    fn delete_selected_download(&mut self, cx: &mut Cx) {
+        let i = self.dl_list.selected();
+        let Some(item) = self.downloads.get(i).cloned() else {
+            return;
+        };
+        match fs::remove_file(&item.path) {
+            Ok(()) => {
+                self.reload_downloads();
+                cx.toast(&format!("Deleted {}", item.name));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.reload_downloads();
+                cx.toast("That file is gone.");
+            }
+            Err(e) => {
+                cx.toast_tone(
+                    Tone::Critical,
+                    &format!("Couldn't delete {}: {e}", item.name),
+                );
+            }
+        }
     }
 
     fn open_entry(&mut self, entry: LinkEntry, cx: &mut Cx) {
@@ -550,6 +620,14 @@ impl WebReader {
             let _ = fs::remove_file(old);
         }
         let temp = self.temp_path("img");
+        let title = img.label();
+        self.show_image_loading(title.clone(), idx);
+        if let Some(bytes) = self.cache.get_image(&img.url)
+            && fs::write(&temp, &bytes).is_ok()
+        {
+            self.present_image(temp, &img.url, title);
+            return;
+        }
         let temp_s = temp.to_string_lossy().into_owned();
         let referer = self.article.as_ref().and_then(|a| a.url.clone());
         let mut args = self.request_args(
@@ -569,36 +647,42 @@ impl WebReader {
         ]);
         let argv: Vec<&str> = args.iter().map(String::as_str).collect();
         let job = cx.spawn(&argv);
-        let title = img.label();
+        self.image_job = Some(ImageJob {
+            id: job,
+            url: img.url.clone(),
+            title,
+            temp,
+        });
+    }
+
+    fn show_image_loading(&mut self, title: String, idx: usize) {
         self.image = None;
         self.image_error = None;
         self.image_zoom = 0;
         self.image_pan = (0, 0);
         self.image_drag = None;
         self.zoom_text.clear();
-        self.image_title = title.clone();
+        self.image_title = title;
         self.image_index = idx;
-        self.image_job = Some(ImageJob {
-            id: job,
-            title,
-            temp,
-        });
         self.view = View::Image;
     }
 
-    fn finish_image(&mut self, j: ImageJob, _code: Option<i32>, cx: &mut Cx) {
-        let _ = cx;
-        if _code != Some(0) {
+    fn finish_image(&mut self, j: ImageJob, code: Option<i32>, _cx: &mut Cx) {
+        if code != Some(0) {
             let _ = fs::remove_file(&j.temp);
             self.image = None;
             self.image_source = None;
             self.image_error = Some("Couldn't load this image.".into());
             return;
         }
-        let bytes = match read_capped(&j.temp, 10 * 1024 * 1024) {
+        self.present_image(j.temp, &j.url, j.title);
+    }
+
+    fn present_image(&mut self, temp: PathBuf, url: &str, title: String) {
+        let bytes = match read_capped(&temp, 10 * 1024 * 1024) {
             Ok(b) => b,
             Err(_) => {
-                let _ = fs::remove_file(&j.temp);
+                let _ = fs::remove_file(&temp);
                 self.image = None;
                 self.image_source = None;
                 self.image_error = Some("The image is too large.".into());
@@ -613,13 +697,14 @@ impl WebReader {
             .max(20);
         match decode_image(&bytes, max_w, max_h) {
             Ok(img) => {
+                self.cache.put_image(url, &bytes);
                 self.image = Some(img);
-                self.image_title = j.title;
-                self.image_source = Some(j.temp);
+                self.image_title = title;
+                self.image_source = Some(temp);
                 self.image_error = None;
             }
             Err(why) => {
-                let _ = fs::remove_file(&j.temp);
+                let _ = fs::remove_file(&temp);
                 self.image = None;
                 self.image_source = None;
                 self.image_error = Some(why);
@@ -1289,6 +1374,25 @@ impl WebReader {
             cx.toast("Still loading the page");
             return;
         }
+        if post.is_none()
+            && !reload
+            && let Some((final_url, ctype, bytes)) = self.cache.get_page(&url)
+        {
+            self.address = url.clone();
+            self.save_address(cx);
+            self.present_page(
+                PageMeta {
+                    final_url,
+                    ctype,
+                    push_old,
+                    reload: false,
+                    cache_key: None,
+                },
+                &bytes,
+                cx,
+            );
+            return;
+        }
         let work = self.work_dir();
         if let Err(e) = fs::create_dir_all(&work) {
             cx.toast_tone(
@@ -1338,6 +1442,7 @@ impl WebReader {
             lines: Vec::new(),
             push_old,
             reload,
+            cacheable: post.is_none(),
         });
         self.view = View::Loading;
         self.scroll.set(0);
@@ -1557,7 +1662,29 @@ impl WebReader {
             return;
         }
         let _ = fs::remove_file(&j.temp);
-        let text = String::from_utf8_lossy(&bytes).into_owned();
+        self.present_page(
+            PageMeta {
+                final_url,
+                ctype,
+                push_old: j.push_old,
+                reload: j.reload,
+                cache_key: j.cacheable.then(|| j.url.clone()),
+            },
+            &bytes,
+            cx,
+        );
+    }
+
+    fn present_page(&mut self, meta: PageMeta, bytes: &[u8], cx: &mut Cx) {
+        let PageMeta {
+            final_url,
+            ctype,
+            push_old,
+            reload,
+            cache_key,
+        } = meta;
+        let text = String::from_utf8_lossy(bytes).into_owned();
+        let html_like = looks_like_html(bytes);
         let is_html = ctype.contains("html") || html_like;
         if is_html && google_needs_js(&text, &final_url) {
             let why = "Google Search needs JavaScript. Try Bing or DuckDuckGo.";
@@ -1647,6 +1774,9 @@ impl WebReader {
             return;
         }
         let title = doc.title.clone().unwrap_or_else(|| final_url.clone());
+        if let Some(key) = cache_key.as_deref() {
+            self.cache.put_page(key, &final_url, &ctype, bytes);
+        }
         let article = Article {
             url: Some(final_url.clone()),
             title: title.clone(),
@@ -1658,11 +1788,11 @@ impl WebReader {
             videos,
         };
         if let Some(old) = self.article.take()
-            && j.push_old
+            && push_old
         {
             self.history.push(old);
         }
-        if !j.reload {
+        if !reload {
             self.forward.clear();
         }
         self.record_history(&title, &final_url);
@@ -2124,6 +2254,13 @@ impl Page for WebReader {
                 .chip(6, chip(6, "clock", "History", CMD_HISTORY))
                 .chip(7, chip(7, "globe", "Address", CMD_ADDRESS)),
             View::History => Bars::top()
+                .chip(
+                    4,
+                    Chip::new("trash-2", "Clear")
+                        .danger()
+                        .runs(CMD_CLEAR_HISTORY)
+                        .disabled(self.history_log.is_empty()),
+                )
                 .chip(5, self.back_chip())
                 .chip(6, chip(6, "pin", "Bookmarks", CMD_BOOKMARKS))
                 .chip(7, chip(7, "globe", "Address", CMD_ADDRESS)),
@@ -2132,6 +2269,13 @@ impl Page for WebReader {
                 .chip(6, chip(6, "download", "Saved", CMD_DOWNLOADS))
                 .chip(7, chip(7, "globe", "Address", CMD_ADDRESS)),
             View::Downloads => Bars::top()
+                .chip(
+                    4,
+                    Chip::new("trash-2", "Delete")
+                        .danger()
+                        .runs(CMD_DELETE_DOWNLOAD)
+                        .disabled(self.downloads.is_empty() || self.dl_job.is_some()),
+                )
                 .chip(5, self.back_chip())
                 .chip(6, chip(6, "refresh-cw", "Reload", CMD_RELOAD))
                 .chip(7, chip(7, "globe", "Address", CMD_ADDRESS)),
@@ -2265,6 +2409,20 @@ impl Page for WebReader {
                 .opens(),
         );
         c.add(Command::action(CMD_HISTORY, "History").keys("h").opens());
+        c.add(
+            Command::action(CMD_CLEAR_HISTORY, "Clear history")
+                .keys("x")
+                .enabled(matches!(self.view, View::History) && !self.history_log.is_empty()),
+        );
+        c.add(
+            Command::action(CMD_DELETE_DOWNLOAD, "Delete download")
+                .keys("x")
+                .enabled(
+                    matches!(self.view, View::Downloads)
+                        && !self.downloads.is_empty()
+                        && self.dl_job.is_none(),
+                ),
+        );
         if let View::Article = self.view {
             c.add(
                 Command::action(CMD_SCROLL_UP, "Scroll up")
@@ -2378,6 +2536,8 @@ impl Page for WebReader {
             }
             CMD_BOOKMARKS => self.show_bookmarks(),
             CMD_HISTORY => self.show_history(),
+            CMD_CLEAR_HISTORY => self.ask_clear_history(cx),
+            CMD_DELETE_DOWNLOAD => self.ask_delete_download(cx),
             CMD_OPTION => {
                 if let Step::Nth(n) = _step
                     && let Some((form, fi)) = self.choosing.take()
@@ -2450,6 +2610,20 @@ impl Page for WebReader {
                             cx.ask(ASK_ADDRESS, d);
                         }
                     }
+                }
+            }
+            ASK_CLEAR_HISTORY => {
+                if matches!(answer, Answer::Yes(_)) {
+                    self.history_log.clear();
+                    self.save_entries("history.txt", &self.history_log);
+                    self.history_list.set_len(0);
+                    self.history_list.select(0);
+                    cx.toast("History cleared");
+                }
+            }
+            ASK_DELETE_DOWNLOAD => {
+                if matches!(answer, Answer::Yes(_)) {
+                    self.delete_selected_download(cx);
                 }
             }
             _ => {}

@@ -5,6 +5,7 @@
 //! `~/Downloads` and can be opened from the Downloads page.
 
 pub mod app;
+pub mod cache;
 pub mod forms;
 pub mod html;
 pub mod images;

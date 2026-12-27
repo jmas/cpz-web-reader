@@ -26,7 +26,8 @@ you fill and submit simple HTML forms.
   Left/Right (`z`/`c`).
 - Links lists every link. File links download to `~/Downloads`; binary
   responses to page links are saved there too. Downloads lists the folder,
-  newest first, and Enter opens a file in its app.
+  newest first, and Enter opens a file in its app; `x` or Delete on key 4
+  removes the selected file after a hold-to-confirm dialog.
 - Forms lists every HTML form and is on the article's main bar on key 4.
   Text, password and textarea fields open a dialog; checkboxes toggle;
   selects and radio groups open a picker; hidden fields are kept; the last
@@ -48,6 +49,9 @@ you fill and submit simple HTML forms.
 - Google Search needs JavaScript and answers with a script-only shell; the
   app says so and suggests Bing or DuckDuckGo instead of showing an empty
   page.
+- Fetched pages and decoded images are kept in a fixed 32 MiB disk cache at
+  `~/.cache/cpz-web-reader/cache`. Least recently used entries are evicted
+  first. Reopening uses the cache; Reload bypasses it and refreshes the entry.
 
 ## Keys
 
@@ -59,9 +63,9 @@ you fill and submit simple HTML forms.
 | Fn+L, Fn+M | A screen up or down |
 | Fn+K, Fn+N | Top or bottom of the article |
 | Esc | Back to the article, the previous page, or the start screen |
-| 4 | Forms on an article |
+| 4 | Forms on an article; Clear in History; Delete in Downloads |
 | 5, 6, 7 | Links or Page, Saved or Reload, Address |
-| 8 | Menu: Open address, Open file, Save page, Copy URL, Open clipboard URL, Back, Forward, Reload, Start page, Bookmark, Bookmarks, History, Downloads, Links, Images, Videos, Forms |
+| 8 | Menu: Open address, Open file, Save page, Copy URL, Open clipboard URL, Back, Forward, Reload, Start page, Bookmark, Bookmarks, History, Clear history, Downloads, Delete download, Links, Images, Videos, Forms |
 
 ## Build
 

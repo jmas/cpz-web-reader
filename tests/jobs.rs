@@ -516,3 +516,141 @@ fn lists_a_video_and_opens_it_in_media_after_downloading() {
     assert_eq!(opened.last().unwrap().1, saved);
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn clears_history_after_confirmation() {
+    let _one = ONE.lock().unwrap();
+    let h = home("clear-history");
+    let curl = fake_page_curl(
+        &h,
+        "<!doctype html><html><head><title>Stored Page</title></head><body><article><h1>Stored Page</h1><p>Enough text for the article reader to record this visit in history.</p></article></body></html>",
+        "text/html; charset=utf-8",
+        "https://example.com/stored",
+    );
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.frame();
+    d.keys("enter");
+    d.keys("type example.com/stored");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Stored Page");
+    d.keys("h");
+    d.frame();
+    assert_eq!(d.title(), "History");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    d.keys("x");
+    d.frame();
+    assert_eq!(d.dialog().map(|x| x.0), Some("Clear history?"));
+    d.keys("enter");
+    d.frame();
+    assert_eq!(d.toast(), Some("History cleared"));
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    let saved = h.join(".local/share/cpz-web-reader/history.txt");
+    assert_eq!(fs::read_to_string(&saved).unwrap(), "");
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.frame();
+    d.keys("h");
+    d.frame();
+    assert_eq!(d.title(), "History");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn deletes_a_download_after_holding_to_confirm() {
+    let _one = ONE.lock().unwrap();
+    let h = home("delete-download");
+    let downloads = h.join("Downloads");
+    fs::create_dir_all(&downloads).unwrap();
+    let file = downloads.join("note.txt");
+    fs::write(&file, "saved text").unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()));
+    d.frame();
+    d.keys("d");
+    d.frame();
+    assert_eq!(d.title(), "Downloads");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    d.keys("x");
+    d.frame();
+    assert_eq!(d.dialog().map(|x| x.0), Some("Delete download?"));
+    d.keys("enter");
+    assert!(
+        d.dialog().is_some(),
+        "Enter does not delete a file for good"
+    );
+    d.keys("down 7").wait(800).keys("up 7");
+    d.frame();
+    assert!(!file.exists(), "the download is removed");
+    assert_eq!(d.toast(), Some("Deleted note.txt"));
+    assert_eq!(d.title(), "Downloads");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn caches_pages_and_images_and_reload_fetches_again() {
+    let _one = ONE.lock().unwrap();
+    let h = home("cache");
+    let log = h.join("calls.txt");
+    let icon = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("icon.png");
+    let curl = h.join("fake-cache-curl");
+    let script = format!(
+        "#!/bin/sh\nout=''\nlast=''\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = '-o' ]; then out=\"$a\"; fi\n  prev=\"$a\"\n  last=\"$a\"\ndone\nprintf '%s\\n' \"$last\" >> '{log}'\ncase \"$last\" in\n  *pic.png) cp '{icon}' \"$out\" ;;\n  *) cat > \"$out\" <<'EOF'\n<!doctype html><html><head><title>Cached Page</title></head><body><article><h1>Cached Page</h1><p>Enough text for the article reader to keep this cached page.</p><img src=\"https://example.com/pic.png\" alt=\"Pic\"></article></body></html>\nEOF\n  printf '200\\ttext/html; charset=utf-8\\thttps://example.com/cached\\n' ;;\nesac\nexit 0\n",
+        log = log.display(),
+        icon = icon.display()
+    );
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.frame();
+    d.keys("enter");
+    d.keys("type example.com/cached");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Cached Page");
+    let calls = || -> Vec<String> {
+        fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    };
+    assert_eq!(calls(), ["https://example.com/cached"]);
+    // Opening the same address again is served from the disk cache.
+    d.keys("b");
+    d.keys("enter");
+    d.keys("type example.com/cached");
+    d.keys("enter");
+    d.frame();
+    assert_eq!(d.title(), "Cached Page");
+    assert_eq!(calls(), ["https://example.com/cached"]);
+    // Reload bypasses the cache and refreshes it.
+    d.keys("r");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Cached Page");
+    assert_eq!(calls().len(), 2);
+    // The image is fetched once, then served from the cache too.
+    d.keys("i");
+    d.frame();
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Pic");
+    let pic_calls = calls().iter().filter(|c| c.ends_with("pic.png")).count();
+    assert_eq!(pic_calls, 1);
+    assert_eq!(calls().len(), 3);
+    d.keys("esc");
+    d.frame();
+    assert_eq!(d.title(), "Images");
+    d.keys("enter");
+    d.frame();
+    assert_eq!(d.title(), "Pic");
+    assert_eq!(calls().len(), 3);
+    assert_eq!(calls().iter().filter(|c| c.ends_with("pic.png")).count(), 1);
+    let cache_dir = h.join(".cache/cpz-web-reader/cache");
+    assert!(fs::read_dir(&cache_dir).unwrap().next().is_some());
+    let _ = fs::remove_dir_all(&h);
+}
