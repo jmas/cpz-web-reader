@@ -374,6 +374,7 @@ fn lists_and_views_an_image() {
         <h1>Pics</h1>
         <p>Some text around the picture so this page is readable by the extractor.</p>
         <img src="https://example.com/pic.png" alt="A picture">
+        <img src="https://example.com/two.png" alt="Second picture">
         </article></body></html>"#,
     )
     .unwrap();
@@ -398,6 +399,26 @@ fn lists_and_views_an_image() {
     d.frame();
     assert_eq!(d.title(), "A picture");
     assert!(d.lint().is_empty(), "{:?}", d.lint());
+    // Next and previous move through the gallery.
+    d.keys("right");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Second picture");
+    d.keys("left");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "A picture");
+    // Save the original image bytes through the file chooser.
+    d.keys("s");
+    let picks = d.picks();
+    assert_eq!(picks.len(), 1);
+    assert_eq!(picks[0].mode, gh0st_app::PickMode::Save);
+    assert_eq!(picks[0].name, "pic.png");
+    let out = h.join("saved-picture.png");
+    d.answer_pick(Some(vec![out.clone()]));
+    d.frame();
+    assert_eq!(fs::read(&out).unwrap(), fs::read(&icon).unwrap());
+    assert_eq!(d.toast(), Some("Saved saved-picture.png"));
     d.keys("esc");
     assert_eq!(d.title(), "Images");
     let _ = fs::remove_dir_all(&h);

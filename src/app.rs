@@ -40,6 +40,8 @@ const CMD_SAVE_PAGE: u32 = 31;
 const CMD_COPY_URL: u32 = 32;
 const CMD_OPEN_CLIPBOARD: u32 = 33;
 const CMD_IMAGES: u32 = 34;
+const CMD_IMAGE_PREV: u32 = 35;
+const CMD_IMAGE_NEXT: u32 = 36;
 const CMD_SCROLL_UP: u32 = 20;
 const CMD_SCROLL_DOWN: u32 = 21;
 const CMD_PAGE_UP: u32 = 22;
@@ -89,6 +91,7 @@ struct Article {
 enum PickAction {
     Open,
     Save,
+    SaveImage,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,6 +162,8 @@ pub struct WebReader {
     images_list: List,
     image: Option<Image>,
     image_title: String,
+    image_index: usize,
+    image_source: Option<PathBuf>,
     image_job: Option<ImageJob>,
 }
 
@@ -201,6 +206,8 @@ impl WebReader {
             images_list: List::stopping(),
             image: None,
             image_title: String::new(),
+            image_index: 0,
+            image_source: None,
             image_job: None,
         }
     }
@@ -485,6 +492,9 @@ impl WebReader {
             cx.toast_tone(Tone::Critical, &format!("Couldn't prepare the image: {e}"));
             return;
         }
+        if let Some(old) = self.image_source.take() {
+            let _ = fs::remove_file(old);
+        }
         let temp = self.temp_path("img");
         let temp_s = temp.to_string_lossy().into_owned();
         let referer = self.article.as_ref().and_then(|a| a.url.clone());
@@ -508,6 +518,7 @@ impl WebReader {
         let title = img.label();
         self.image = None;
         self.image_title = title.clone();
+        self.image_index = idx;
         self.image_job = Some(ImageJob {
             id: job,
             title,
@@ -532,15 +543,20 @@ impl WebReader {
                 return;
             }
         };
-        let _ = fs::remove_file(&j.temp);
         let max_w = self.theme.m.width.saturating_sub(2 * self.theme.m.margin);
-        let max_h = (self.theme.m.height - self.theme.m.bar_h - 2 * self.theme.m.margin_v).max(20);
+        let max_h = (self.theme.m.height
+            - self.theme.m.bar_h
+            - self.theme.m.hint_h
+            - 2 * self.theme.m.margin_v)
+            .max(20);
         match decode_image(&bytes, max_w, max_h) {
             Ok(img) => {
                 self.image = Some(img);
                 self.image_title = j.title;
+                self.image_source = Some(j.temp);
             }
             Err(why) => {
+                let _ = fs::remove_file(&j.temp);
                 cx.toast_tone(Tone::Critical, &why);
                 self.view = View::Images;
             }
@@ -733,6 +749,7 @@ impl WebReader {
                 true
             }
             View::Image => {
+                self.clear_image();
                 self.view = View::Images;
                 true
             }
@@ -831,6 +848,120 @@ impl WebReader {
             .starting_in(&self.files_folder());
         let pick = cx.pick(spec);
         self.picking = Some((pick, PickAction::Open));
+    }
+
+    fn clear_image(&mut self) {
+        if let Some(p) = self.image_source.take() {
+            let _ = fs::remove_file(p);
+        }
+        self.image = None;
+        self.image_title.clear();
+    }
+
+    fn can_prev_image(&self) -> bool {
+        matches!(self.view, View::Image) && self.image_index > 0
+    }
+
+    fn can_next_image(&self) -> bool {
+        matches!(self.view, View::Image) && self.image_index + 1 < self.article_images()
+    }
+
+    fn step_image(&mut self, by: isize, cx: &mut Cx) {
+        if !matches!(self.view, View::Image) || self.image_job.is_some() {
+            return;
+        }
+        let n = self.article_images();
+        if n == 0 {
+            return;
+        }
+        let cur = self.image_index as isize;
+        let next = (cur + by).clamp(0, n as isize - 1) as usize;
+        if next != self.image_index {
+            self.start_image(next, cx);
+        }
+    }
+
+    fn pictures_folder(&self) -> PathBuf {
+        let pics = self.home.join("Pictures");
+        if pics.is_dir() {
+            pics
+        } else {
+            self.home.clone()
+        }
+    }
+
+    fn image_ext(&self) -> &'static str {
+        let Some(src) = &self.image_source else {
+            return "img";
+        };
+        let Ok(mut f) = fs::File::open(src) else {
+            return "img";
+        };
+        let mut head = [0u8; 8];
+        if f.read_exact(&mut head).is_err() {
+            return "img";
+        }
+        if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "png"
+        } else if head.starts_with(&[0xff, 0xd8]) {
+            "jpg"
+        } else {
+            "img"
+        }
+    }
+
+    fn image_default_name(&self) -> String {
+        let url = self
+            .article
+            .as_ref()
+            .and_then(|a| a.images.get(self.image_index))
+            .map(|i| i.url.as_str())
+            .unwrap_or("");
+        let mut name = download_name(url);
+        let lower = name.to_ascii_lowercase();
+        if !(lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg")) {
+            name = format!("{name}.{}", self.image_ext());
+        }
+        name
+    }
+
+    fn ask_save_image(&mut self, cx: &mut Cx) {
+        if self.image_source.is_none() {
+            cx.toast("No image to save");
+            return;
+        }
+        let spec = PickSpec::save(&self.image_default_name())
+            .filter(
+                "Images",
+                &["image/png", "image/jpeg", "*.png", "*.jpg", "*.jpeg"],
+            )
+            .starting_in(&self.pictures_folder());
+        let pick = cx.pick(spec);
+        self.picking = Some((pick, PickAction::SaveImage));
+    }
+
+    fn save_image_to(&mut self, path: &Path, cx: &mut Cx) {
+        let Some(src) = self.image_source.clone() else {
+            return;
+        };
+        let mut path = path.to_path_buf();
+        if path.extension().is_none() && self.image_ext() != "img" {
+            path.set_extension(self.image_ext());
+        }
+        match fs::copy(&src, &path) {
+            Ok(_) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                cx.toast_tone(Tone::Ok, &format!("Saved {name}"));
+                cx.recent(&path);
+            }
+            Err(_) => cx.toast_tone(
+                Tone::Critical,
+                "Couldn't save the image. Pick another folder.",
+            ),
+        }
     }
 
     fn ask_save_page(&mut self, cx: &mut Cx) {
@@ -1732,7 +1863,25 @@ impl Page for WebReader {
                 .chip(5, self.back_chip())
                 .chip(6, chip(6, "link", "Links", CMD_LINKS))
                 .chip(7, chip(7, "globe", "Address", CMD_ADDRESS)),
-            View::Image => Bars::top_only(),
+            View::Image => Bars::top()
+                .chip(
+                    5,
+                    Chip::new("chevron-left", "Prev")
+                        .runs(CMD_IMAGE_PREV)
+                        .disabled(!self.can_prev_image()),
+                )
+                .chip(
+                    6,
+                    Chip::new("download", "Save")
+                        .runs(CMD_SAVE_PAGE)
+                        .disabled(self.image_source.is_none() || self.image_job.is_some()),
+                )
+                .chip(
+                    7,
+                    Chip::new("chevron-right", "Next")
+                        .runs(CMD_IMAGE_NEXT)
+                        .disabled(!self.can_next_image()),
+                ),
             View::Bookmarks => Bars::top()
                 .chip(5, self.back_chip())
                 .chip(6, chip(6, "clock", "History", CMD_HISTORY))
@@ -1761,14 +1910,24 @@ impl Page for WebReader {
                 .opens()
                 .enabled(!matches!(self.view, View::Loading)),
         );
+        let saving_image = matches!(self.view, View::Image);
         c.add(
-            Command::action(CMD_SAVE_PAGE, "Save page")
-                .keys("s")
-                .enabled(
-                    self.article
-                        .as_ref()
-                        .is_some_and(|a| !a.markdown.is_empty()),
-                ),
+            Command::action(
+                CMD_SAVE_PAGE,
+                if saving_image {
+                    "Save image"
+                } else {
+                    "Save page"
+                },
+            )
+            .keys("s")
+            .enabled(if saving_image {
+                self.image_source.is_some()
+            } else {
+                self.article
+                    .as_ref()
+                    .is_some_and(|a| !a.markdown.is_empty())
+            }),
         );
         c.add(
             Command::action(CMD_COPY_URL, "Copy URL")
@@ -1780,18 +1939,19 @@ impl Page for WebReader {
                 .keys("v")
                 .enabled(!matches!(self.view, View::Loading)),
         );
-        c.add(
-            Command::action(CMD_BACK, "Back")
-                .keys("z")
-                .opens()
-                .enabled(self.has_back()),
-        );
-        c.add(
-            Command::action(CMD_FORWARD, "Forward")
-                .keys("c")
-                .opens()
-                .enabled(self.has_forward()),
-        );
+        let gallery = matches!(self.view, View::Image);
+        let mut back = Command::action(CMD_BACK, "Back")
+            .opens()
+            .enabled(self.has_back());
+        let mut forward = Command::action(CMD_FORWARD, "Forward")
+            .opens()
+            .enabled(self.has_forward());
+        if !gallery {
+            back = back.keys("z");
+            forward = forward.keys("c");
+        }
+        c.add(back);
+        c.add(forward);
         c.add(
             Command::action(
                 CMD_RELOAD,
@@ -1888,13 +2048,33 @@ impl Page for WebReader {
                     .keys_only(),
             );
         }
+        if matches!(self.view, View::Image) {
+            c.add(
+                Command::action(CMD_IMAGE_PREV, "Previous image")
+                    .keys("left")
+                    .enabled(self.can_prev_image()),
+            );
+            c.add(
+                Command::action(CMD_IMAGE_NEXT, "Next image")
+                    .keys("right")
+                    .enabled(self.can_next_image()),
+            );
+        }
     }
 
     fn command(&mut self, id: u32, _step: Step, cx: &mut Cx) {
         match id {
             CMD_ADDRESS => self.ask_address(cx),
             CMD_OPEN_FILE => self.ask_open_file(cx),
-            CMD_SAVE_PAGE => self.ask_save_page(cx),
+            CMD_SAVE_PAGE => {
+                if matches!(self.view, View::Image) {
+                    self.ask_save_image(cx);
+                } else {
+                    self.ask_save_page(cx);
+                }
+            }
+            CMD_IMAGE_PREV => self.step_image(-1, cx),
+            CMD_IMAGE_NEXT => self.step_image(1, cx),
             CMD_COPY_URL => self.copy_url(cx),
             CMD_OPEN_CLIPBOARD => self.open_clipboard_url(cx),
             CMD_BACK => {
@@ -2069,7 +2249,11 @@ impl Page for WebReader {
                     self.start_image(i, cx);
                 }
             }
-            View::Image => {}
+            View::Image => match key {
+                Key::Left => self.step_image(-1, cx),
+                Key::Right => self.step_image(1, cx),
+                _ => {}
+            },
             View::Downloads => {
                 self.dl_list.set_len(self.downloads.len());
                 if let Some(Action::Open(i)) = self.dl_list.key(key) {
@@ -2173,6 +2357,7 @@ impl Page for WebReader {
         match action {
             PickAction::Open => self.load_local(&path, cx),
             PickAction::Save => self.save_to(&path, cx),
+            PickAction::SaveImage => self.save_image_to(&path, cx),
         }
         cx.redraw();
     }
@@ -2258,6 +2443,7 @@ impl Page for WebReader {
         if let Some(j) = self.image_job.take() {
             let _ = fs::remove_file(j.temp);
         }
+        self.clear_image();
     }
 }
 
