@@ -2083,6 +2083,7 @@ impl WebReader {
     }
 
     fn finish_nav(&mut self, j: NavJob, code: Option<i32>, cx: &mut Cx) {
+        let cloudflare = cloudflare_challenge(&j.temp, &header_path(&j.temp));
         let _ = fs::remove_file(header_path(&j.temp));
         self.nav_size = 0;
         self.nav_total = 0;
@@ -2099,7 +2100,12 @@ impl WebReader {
                 .is_some_and(|(s, _, _)| (200..300).contains(s));
         if !ok {
             let _ = fs::remove_file(&j.temp);
-            let why = curl_error(&j.lines, code, meta.as_ref().map(|(s, _, _)| *s));
+            let status = meta.as_ref().map(|(s, _, _)| *s);
+            let why = if cloudflare && code == Some(0) && matches!(status, Some(403) | Some(503)) {
+                "This site is behind a Cloudflare browser check. It needs JavaScript.".to_string()
+            } else {
+                curl_error(&j.lines, code, status)
+            };
             if self.article.is_some() {
                 self.restore_article();
                 cx.toast_tone(Tone::Critical, &why);
@@ -3770,6 +3776,22 @@ fn looks_like_html(bytes: &[u8]) -> bool {
         || s.contains("<article")
 }
 
+/// True when the answer is Cloudflare's browser challenge rather than the page.
+fn cloudflare_challenge(temp: &Path, headers: &Path) -> bool {
+    if let Ok(h) = fs::read(headers)
+        && String::from_utf8_lossy(&h)
+            .to_ascii_lowercase()
+            .contains("cf-mitigated: challenge")
+    {
+        return true;
+    }
+    let Ok(b) = fs::read(temp) else {
+        return false;
+    };
+    let head = String::from_utf8_lossy(&b[..b.len().min(4096)]).to_ascii_lowercase();
+    head.contains("just a moment...") || head.contains("challenges.cloudflare.com")
+}
+
 fn curl_error(lines: &[String], code: Option<i32>, status: Option<u32>) -> String {
     if let Some(s) = status
         && s >= 400
@@ -3925,6 +3947,24 @@ mod tests {
         assert_eq!(icon_for("a.pdf"), "file-text");
         assert_eq!(icon_for("a.JPG"), "file-image");
         assert_eq!(icon_for("a.tar.gz"), "file-archive");
+    }
+
+    #[test]
+    fn recognizes_cloudflare_challenges() {
+        let dir = std::env::temp_dir().join(format!("cpz-web-reader-cf-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let body = dir.join("body");
+        let headers = dir.join("body.hdr");
+        fs::write(&body, "<title>Just a moment...</title>").unwrap();
+        fs::write(&headers, "").unwrap();
+        assert!(cloudflare_challenge(&body, &headers));
+        fs::write(&body, "<h1>Real page</h1>").unwrap();
+        fs::write(&headers, "HTTP/2 403\r\nCF-Mitigated: challenge\r\n").unwrap();
+        assert!(cloudflare_challenge(&body, &headers));
+        fs::write(&headers, "HTTP/2 403\r\nServer: nginx\r\n").unwrap();
+        assert!(!cloudflare_challenge(&body, &headers));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
