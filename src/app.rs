@@ -25,6 +25,8 @@ const ASK_ADDRESS: u32 = 1;
 const ASK_FIELD: u32 = 2;
 const ASK_CLEAR_HISTORY: u32 = 3;
 const ASK_DELETE_DOWNLOAD: u32 = 4;
+const ASK_FIND: u32 = 5;
+const ASK_CLEAR_CACHE: u32 = 6;
 
 const CMD_ADDRESS: u32 = 10;
 const CMD_DOWNLOADS: u32 = 11;
@@ -53,6 +55,16 @@ const CMD_ZOOM_FIT: u32 = 40;
 const CMD_VIDEOS: u32 = 41;
 const CMD_CLEAR_HISTORY: u32 = 42;
 const CMD_DELETE_DOWNLOAD: u32 = 43;
+const CMD_FIND: u32 = 44;
+const CMD_FIND_NEXT: u32 = 45;
+const CMD_FIND_PREV: u32 = 46;
+const CMD_CLEAR_FIND: u32 = 47;
+const CMD_REMOVE_HISTORY: u32 = 48;
+const CMD_CLEAR_CACHE: u32 = 49;
+const CMD_OPEN_FOLDER: u32 = 50;
+const CMD_CANCEL_DOWNLOAD: u32 = 51;
+const CMD_NEXT_LINK: u32 = 52;
+const CMD_OPEN_FOCUSED_LINK: u32 = 53;
 
 /// Zoom steps relative to the fitted size.
 const ZOOMS: [f32; 8] = [1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0];
@@ -102,6 +114,8 @@ struct Article {
     forms: Vec<Form>,
     images: Vec<ImageRef>,
     videos: Vec<VideoRef>,
+    cached: bool,
+    scroll: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,6 +147,7 @@ struct PageMeta {
     push_old: bool,
     reload: bool,
     cache_key: Option<String>,
+    cached: bool,
 }
 
 struct DownloadJob {
@@ -172,10 +187,19 @@ pub struct WebReader {
     scroll: Cell<usize>,
     visible_h: Cell<i32>,
     layout: RefCell<Option<(i32, Layout)>>,
+    link_rects: RefCell<Vec<(Rect, usize)>>,
+    article_focus_link: Option<usize>,
+    find_query: String,
+    find_matches: Vec<usize>,
+    find_pos: usize,
+    find_label: String,
     theme: Theme,
     width: i32,
     nav_job: Option<NavJob>,
+    orphan_jobs: Vec<(Job, Option<PathBuf>)>,
     dl_job: Option<DownloadJob>,
+    dl_size: u64,
+    dl_timer: Option<Timer>,
     downloads: Vec<DownloadItem>,
     dl_list: List,
     link_list: List,
@@ -200,6 +224,10 @@ pub struct WebReader {
     image_pan: (i32, i32),
     image_drag: Option<(i32, i32)>,
     zoom_text: String,
+    links_heading: String,
+    forms_heading: String,
+    images_heading: String,
+    videos_heading: String,
 }
 
 impl WebReader {
@@ -224,10 +252,19 @@ impl WebReader {
             scroll: Cell::new(0),
             visible_h: Cell::new(120),
             layout: RefCell::new(None),
+            link_rects: RefCell::new(Vec::new()),
+            article_focus_link: None,
+            find_query: String::new(),
+            find_matches: Vec::new(),
+            find_pos: 0,
+            find_label: String::new(),
             theme: Theme::default(),
             width: content_width(&Theme::default()),
             nav_job: None,
+            orphan_jobs: Vec::new(),
             dl_job: None,
+            dl_size: 0,
+            dl_timer: None,
             downloads: Vec::new(),
             dl_list: List::stopping(),
             link_list: List::stopping(),
@@ -252,6 +289,10 @@ impl WebReader {
             image_pan: (0, 0),
             image_drag: None,
             zoom_text: String::new(),
+            links_heading: "Links".into(),
+            forms_heading: "Forms".into(),
+            images_heading: "Images".into(),
+            videos_heading: "Videos".into(),
         }
     }
 
@@ -487,15 +528,14 @@ impl WebReader {
         }
     }
 
-    fn scroll_by(&self, delta: isize) {
-        let max = self.max_first();
+    fn scroll_by(&mut self, delta: isize) {
         let cur = self.scroll.get();
         let next = if delta < 0 {
             cur.saturating_sub(delta.unsigned_abs())
         } else {
             cur.saturating_add(delta as usize)
         };
-        self.scroll.set(next.min(max));
+        self.scroll_to(next);
     }
 
     fn page_lines(&self) -> usize {
@@ -565,11 +605,12 @@ impl WebReader {
     }
 
     fn show_videos(&mut self) {
-        if self.article_videos() == 0 {
+        let n = self.article_videos();
+        if n == 0 {
             return;
         }
-        self.videos_list.select(0);
-        self.videos_list.set_len(self.article_videos());
+        self.videos_list.set_len(n);
+        self.videos_heading = format!("Videos ({n})");
         self.view = View::Videos;
     }
 
@@ -590,12 +631,179 @@ impl WebReader {
     }
 
     fn show_images(&mut self) {
-        if self.article_images() == 0 {
+        let n = self.article_images();
+        if n == 0 {
             return;
         }
-        self.images_list.select(0);
-        self.images_list.set_len(self.article_images());
+        self.images_list.set_len(n);
+        self.images_heading = format!("Images ({n})");
         self.view = View::Images;
+    }
+
+    fn show_links(&mut self) {
+        let n = self.article_links();
+        if n == 0 {
+            return;
+        }
+        self.link_list.set_len(n);
+        self.links_heading = format!("Links ({n})");
+        self.view = View::Links;
+    }
+
+    fn focus_next_link(&mut self) {
+        let n = self.article_links();
+        if n == 0 {
+            return;
+        }
+        let next = match self.article_focus_link {
+            Some(i) if i + 1 < n => i + 1,
+            _ => 0,
+        };
+        self.article_focus_link = Some(next);
+        self.ensure_layout();
+        let line = {
+            let cache = self.layout.borrow();
+            cache
+                .as_ref()
+                .and_then(|(_, lay)| layout::link_line(&lay.lines, next))
+        };
+        if let Some(line) = line {
+            self.scroll_to(line.saturating_sub(1));
+        }
+    }
+
+    fn open_focused_link(&mut self, cx: &mut Cx) {
+        if let Some(i) = self.article_focus_link {
+            self.open_link(i, cx);
+        }
+    }
+
+    fn ask_find(&mut self, cx: &mut Cx) {
+        let mut d = Dialog::text("Find in page", "text").yes("find");
+        if !self.find_query.is_empty() {
+            d = d.value(&self.find_query);
+        }
+        cx.ask(ASK_FIND, d);
+    }
+
+    fn update_find_label(&mut self) {
+        if self.find_matches.is_empty() {
+            self.find_label = if self.find_query.is_empty() {
+                String::new()
+            } else {
+                "0/0".into()
+            };
+        } else {
+            self.find_label = format!(
+                "{}/{}",
+                self.find_pos.min(self.find_matches.len() - 1) + 1,
+                self.find_matches.len()
+            );
+        }
+    }
+
+    fn run_find(&mut self, query: String, cx: &mut Cx) {
+        let q = query.trim().to_string();
+        if q.is_empty() {
+            self.clear_find();
+            return;
+        }
+        self.find_query = q;
+        self.ensure_layout();
+        self.find_matches = {
+            let cache = self.layout.borrow();
+            cache
+                .as_ref()
+                .map(|(_, lay)| layout::find_matches(&lay.lines, &self.find_query))
+                .unwrap_or_default()
+        };
+        self.find_pos = 0;
+        self.update_find_label();
+        if self.find_matches.is_empty() {
+            cx.toast("No matches");
+        } else {
+            let line = self.find_matches[0];
+            self.scroll_to(line.saturating_sub(1));
+        }
+    }
+
+    fn step_find(&mut self, by: isize) {
+        if self.find_matches.is_empty() {
+            return;
+        }
+        let n = self.find_matches.len() as isize;
+        self.find_pos = (self.find_pos as isize + by).rem_euclid(n) as usize;
+        self.update_find_label();
+        let line = self.find_matches[self.find_pos];
+        self.scroll_to(line.saturating_sub(1));
+    }
+
+    fn clear_find_command(&mut self) {
+        self.clear_find();
+    }
+
+    fn remove_selected_history(&mut self, cx: &mut Cx) {
+        self.history_list.set_len(self.history_log.len());
+        let i = self.history_list.selected();
+        if i < self.history_log.len() {
+            self.history_log.remove(i);
+            self.save_entries("history.txt", &self.history_log);
+            self.history_list.set_len(self.history_log.len());
+            cx.toast("Removed from history");
+        }
+    }
+
+    fn clear_cache_dialog(&mut self, cx: &mut Cx) {
+        let size = self.cache.size();
+        if size == 0 {
+            cx.toast("Cache is empty");
+            return;
+        }
+        cx.ask(
+            ASK_CLEAR_CACHE,
+            Dialog::confirm(
+                "Clear cache?",
+                &format!(
+                    "Cached pages and images use {}. They download again when opened.",
+                    format_size(size)
+                ),
+            )
+            .yes("clear")
+            .danger(),
+        );
+    }
+
+    fn open_downloads_folder(&mut self, cx: &mut Cx) {
+        let dir = self.downloads_dir();
+        if let Err(e) = fs::create_dir_all(&dir) {
+            cx.toast_tone(Tone::Critical, &format!("Couldn't open Downloads: {e}"));
+            return;
+        }
+        cx.open_with("files", &dir);
+    }
+
+    fn cancel_download(&mut self, cx: &mut Cx) {
+        if let Some(j) = self.dl_job.take() {
+            self.orphan_jobs.push((j.id, Some(j.temp)));
+            if let Some(t) = self.dl_timer.take() {
+                cx.cancel(t);
+            }
+            self.dl_size = 0;
+            self.reload_downloads();
+            cx.toast("Download cancelled");
+        }
+    }
+
+    fn cancel_nav(&mut self, cx: &mut Cx) {
+        if let Some(j) = self.nav_job.take() {
+            self.orphan_jobs.push((j.id, Some(j.temp)));
+        }
+        if self.article.is_some() {
+            self.restore_article();
+        } else {
+            self.view = View::Start;
+        }
+        cx.toast("Loading cancelled");
     }
 
     fn start_image(&mut self, idx: usize, cx: &mut Cx) {
@@ -730,11 +938,12 @@ impl WebReader {
     }
 
     fn show_forms(&mut self) {
-        if self.article_forms() == 0 {
+        let n = self.article_forms();
+        if n == 0 {
             return;
         }
-        self.forms_list.select(0);
-        self.forms_list.set_len(self.article_forms());
+        self.forms_list.set_len(n);
+        self.forms_heading = format!("Forms ({n})");
         self.view = View::Forms;
     }
 
@@ -835,12 +1044,37 @@ impl WebReader {
         if let Some(url) = &article.url {
             self.address = url.clone();
         }
+        self.scroll.set(article.scroll);
         self.article = Some(article);
         self.editing = None;
         self.choosing = None;
+        self.article_focus_link = None;
+        self.clear_find();
         self.view = View::Article;
-        self.scroll.set(0);
         self.layout.replace(None);
+    }
+
+    fn scroll_to(&mut self, v: usize) {
+        let v = v.min(self.max_first());
+        self.scroll.set(v);
+        if let Some(a) = self.article.as_mut() {
+            a.scroll = v;
+        }
+    }
+
+    fn clear_find(&mut self) {
+        self.find_query.clear();
+        self.find_matches.clear();
+        self.find_pos = 0;
+        self.find_label.clear();
+    }
+
+    /// Back to the page under an error or a cancelled load, at its place.
+    fn restore_article(&mut self) {
+        if let Some(a) = self.article.as_ref() {
+            self.scroll.set(a.scroll);
+        }
+        self.view = View::Article;
     }
 
     fn has_back(&self) -> bool {
@@ -869,7 +1103,8 @@ impl WebReader {
         match &self.view {
             View::Article => {
                 if let Some(prev) = self.history.pop() {
-                    if let Some(cur) = self.article.take() {
+                    if let Some(mut cur) = self.article.take() {
+                        cur.scroll = self.scroll.get();
                         self.forward.push(cur);
                     }
                     self.set_article(prev);
@@ -931,7 +1166,8 @@ impl WebReader {
         let Some(next) = self.forward.pop() else {
             return false;
         };
-        if let Some(cur) = self.article.take() {
+        if let Some(mut cur) = self.article.take() {
+            cur.scroll = self.scroll.get();
             self.history.push(cur);
         }
         self.set_article(next);
@@ -1005,7 +1241,7 @@ impl WebReader {
             let _ = fs::remove_file(p);
         }
         if let Some(j) = self.image_job.take() {
-            let _ = fs::remove_file(j.temp);
+            self.orphan_jobs.push((j.id, Some(j.temp)));
         }
         self.image = None;
         self.image_error = None;
@@ -1374,6 +1610,9 @@ impl WebReader {
             cx.toast("Still loading the page");
             return;
         }
+        if let Some(a) = self.article.as_mut() {
+            a.scroll = self.scroll.get();
+        }
         if post.is_none()
             && !reload
             && let Some((final_url, ctype, bytes)) = self.cache.get_page(&url)
@@ -1387,10 +1626,14 @@ impl WebReader {
                     push_old,
                     reload: false,
                     cache_key: None,
+                    cached: true,
                 },
                 &bytes,
                 cx,
             );
+            if matches!(self.view, View::Article) {
+                cx.toast("Opened from cache");
+            }
             return;
         }
         let work = self.work_dir();
@@ -1445,7 +1688,6 @@ impl WebReader {
             cacheable: post.is_none(),
         });
         self.view = View::Loading;
-        self.scroll.set(0);
     }
 
     fn start_download(&mut self, url: String, cx: &mut Cx) {
@@ -1453,8 +1695,12 @@ impl WebReader {
     }
 
     fn start_download_mode(&mut self, url: String, open_after: bool, cx: &mut Cx) {
-        if self.dl_job.is_some() {
-            cx.toast("A download is already running");
+        if let Some(j) = &self.dl_job {
+            if j.url == url {
+                cx.toast(&format!("Already downloading {}", j.name));
+            } else {
+                cx.toast("A download is already running");
+            }
             return;
         }
         if !(url.starts_with("http://") || url.starts_with("https://")) {
@@ -1488,11 +1734,17 @@ impl WebReader {
             lines: Vec::new(),
             open_after,
         });
+        self.dl_size = 0;
+        if let Some(t) = self.dl_timer.take() {
+            cx.cancel(t);
+        }
+        self.dl_timer = Some(cx.every(250));
         self.reload_downloads();
         self.view = View::Downloads;
     }
 
     fn open_link(&mut self, idx: usize, cx: &mut Cx) {
+        self.article_focus_link = None;
         let Some(url) = self
             .article
             .as_ref()
@@ -1583,10 +1835,14 @@ impl WebReader {
             forms,
             images,
             videos,
+            cached: false,
+            scroll: 0,
         });
         self.history.clear();
         self.scroll.set(0);
         self.layout.replace(None);
+        self.article_focus_link = None;
+        self.clear_find();
         self.view = View::Article;
         cx.recent(path);
     }
@@ -1607,7 +1863,7 @@ impl WebReader {
             let _ = fs::remove_file(&j.temp);
             let why = curl_error(&j.lines, code, meta.as_ref().map(|(s, _, _)| *s));
             if self.article.is_some() {
-                self.view = View::Article;
+                self.restore_article();
                 cx.toast_tone(Tone::Critical, &why);
             } else {
                 self.view = View::Error(why);
@@ -1621,7 +1877,7 @@ impl WebReader {
             Err(why) => {
                 let _ = fs::remove_file(&j.temp);
                 if self.article.is_some() {
-                    self.view = View::Article;
+                    self.restore_article();
                     cx.toast_tone(Tone::Critical, &why);
                 } else {
                     self.view = View::Error(why);
@@ -1647,12 +1903,19 @@ impl WebReader {
                         .unwrap_or_else(|| name.clone());
                     self.reload_downloads();
                     self.view = View::Downloads;
-                    cx.toast_tone(Tone::Ok, &format!("Saved {saved} to Downloads"));
+                    if saved != name {
+                        cx.toast_tone(
+                            Tone::Ok,
+                            &format!("Saved as {saved}. A file with that name already existed."),
+                        );
+                    } else {
+                        cx.toast_tone(Tone::Ok, &format!("Saved {saved} to Downloads"));
+                    }
                 }
                 Err(why) => {
                     let _ = fs::remove_file(&j.temp);
                     if self.article.is_some() {
-                        self.view = View::Article;
+                        self.restore_article();
                         cx.toast_tone(Tone::Critical, &why);
                     } else {
                         self.view = View::Error(why);
@@ -1669,6 +1932,7 @@ impl WebReader {
                 push_old: j.push_old,
                 reload: j.reload,
                 cache_key: j.cacheable.then(|| j.url.clone()),
+                cached: false,
             },
             &bytes,
             cx,
@@ -1682,6 +1946,7 @@ impl WebReader {
             push_old,
             reload,
             cache_key,
+            cached,
         } = meta;
         let text = String::from_utf8_lossy(bytes).into_owned();
         let html_like = looks_like_html(bytes);
@@ -1689,7 +1954,7 @@ impl WebReader {
         if is_html && google_needs_js(&text, &final_url) {
             let why = "Google Search needs JavaScript. Try Bing or DuckDuckGo.";
             if self.article.is_some() {
-                self.view = View::Article;
+                self.restore_article();
                 cx.toast_tone(Tone::Critical, why);
             } else {
                 self.view = View::Error(why.into());
@@ -1766,7 +2031,7 @@ impl WebReader {
         }
         if doc.is_empty() {
             if self.article.is_some() {
-                self.view = View::Article;
+                self.restore_article();
                 cx.toast_tone(Tone::Critical, "No readable text on this page.");
             } else {
                 self.view = View::Error("No readable text on this page.".into());
@@ -1786,6 +2051,8 @@ impl WebReader {
             forms,
             images,
             videos,
+            cached,
+            scroll: 0,
         };
         if let Some(old) = self.article.take()
             && push_old
@@ -1810,6 +2077,10 @@ impl WebReader {
     }
 
     fn finish_download(&mut self, j: DownloadJob, code: Option<i32>, cx: &mut Cx) {
+        if let Some(t) = self.dl_timer.take() {
+            cx.cancel(t);
+        }
+        self.dl_size = 0;
         if code == Some(0) && j.temp.is_file() {
             match self.save_temp_as(&j.temp, &j.name) {
                 Ok(path) => {
@@ -1818,7 +2089,14 @@ impl WebReader {
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| j.name.clone());
                     self.reload_downloads();
-                    cx.toast_tone(Tone::Ok, &format!("Saved {saved} to Downloads"));
+                    if saved != j.name {
+                        cx.toast_tone(
+                            Tone::Ok,
+                            &format!("Saved as {saved}. A file with that name already existed."),
+                        );
+                    } else {
+                        cx.toast_tone(Tone::Ok, &format!("Saved {saved} to Downloads"));
+                    }
                     if j.open_after {
                         cx.open_file(&path);
                     }
@@ -1854,7 +2132,24 @@ impl WebReader {
         if first != self.scroll.get() {
             self.scroll.set(first);
         }
-        layout::draw(ui.canvas(), &t, &lay.lines, first, x, r, true);
+        *self.link_rects.borrow_mut() = layout::link_hits(&lay.lines, first, x, r);
+        let find_line = self
+            .find_matches
+            .get(self.find_pos)
+            .copied()
+            .unwrap_or(usize::MAX);
+        let find = (!self.find_query.is_empty()).then_some((self.find_query.as_str(), find_line));
+        layout::draw(
+            ui.canvas(),
+            &t,
+            &lay.lines,
+            first,
+            x,
+            r,
+            true,
+            self.article_focus_link,
+            find,
+        );
     }
 
     fn draw_forms(&self, ui: &mut Ui) {
@@ -2008,7 +2303,12 @@ impl WebReader {
 
     fn draw_downloads(&self, ui: &mut Ui) {
         if let Some(dl) = &self.dl_job {
-            ui.progress(&format!("Saving {}", dl.name), None, 0);
+            let label = if self.dl_size > 0 {
+                format!("Saving {} · {}", dl.name, format_size(self.dl_size))
+            } else {
+                format!("Saving {}", dl.name)
+            };
+            ui.progress(&label, None, 0);
         }
         if self.downloads.is_empty() {
             if self.dl_job.is_none() {
@@ -2070,12 +2370,12 @@ impl Page for WebReader {
                 .as_ref()
                 .map(|a| a.title.as_str())
                 .unwrap_or("Web Reader"),
-            View::Links => "Links",
-            View::Forms => "Forms",
+            View::Links => self.links_heading.as_str(),
+            View::Forms => self.forms_heading.as_str(),
             View::Form(i) => self.form_title(*i),
             View::Bookmarks => "Bookmarks",
             View::History => "History",
-            View::Images => "Images",
+            View::Images => self.images_heading.as_str(),
             View::Image => {
                 if self.image_title.trim().is_empty() {
                     "Image"
@@ -2083,7 +2383,7 @@ impl Page for WebReader {
                     self.image_title.as_str()
                 }
             }
-            View::Videos => "Videos",
+            View::Videos => self.videos_heading.as_str(),
             View::Downloads => "Downloads",
             View::Error(_) => "Couldn't open",
         }
@@ -2105,13 +2405,23 @@ impl Page for WebReader {
 
     fn context(&self) -> Option<&str> {
         match self.view {
-            View::Article
-            | View::Links
+            View::Article => {
+                if !self.find_label.is_empty() {
+                    Some(self.find_label.as_str())
+                } else {
+                    self.article
+                        .as_ref()
+                        .map(|a| a.host.as_str())
+                        .filter(|h| !h.is_empty())
+                }
+            }
+            View::Links
             | View::Forms
             | View::Form(_)
             | View::Bookmarks
             | View::History
-            | View::Images => self
+            | View::Images
+            | View::Videos => self
                 .article
                 .as_ref()
                 .map(|a| a.host.as_str())
@@ -2125,6 +2435,10 @@ impl Page for WebReader {
                         .map(|a| a.host.as_str())
                         .filter(|h| !h.is_empty())
                 }
+            }
+            View::Error(_) => {
+                let h = host(&self.address);
+                if h.is_empty() { None } else { Some("error") }
             }
             _ => None,
         }
@@ -2141,6 +2455,10 @@ impl Page for WebReader {
             || self.image_job.is_some()
         {
             Some(("LOAD", Tone::Info))
+        } else if matches!(self.view, View::Article)
+            && self.article.as_ref().is_some_and(|a| a.cached)
+        {
+            Some(("CACHED", Tone::Info))
         } else {
             None
         }
@@ -2271,10 +2589,14 @@ impl Page for WebReader {
             View::Downloads => Bars::top()
                 .chip(
                     4,
-                    Chip::new("trash-2", "Delete")
-                        .danger()
-                        .runs(CMD_DELETE_DOWNLOAD)
-                        .disabled(self.downloads.is_empty() || self.dl_job.is_some()),
+                    if self.dl_job.is_some() {
+                        Chip::new("x", "Cancel").danger().runs(CMD_CANCEL_DOWNLOAD)
+                    } else {
+                        Chip::new("trash-2", "Delete")
+                            .danger()
+                            .runs(CMD_DELETE_DOWNLOAD)
+                            .disabled(self.downloads.is_empty())
+                    },
                 )
                 .chip(5, self.back_chip())
                 .chip(6, chip(6, "refresh-cw", "Reload", CMD_RELOAD))
@@ -2340,16 +2662,21 @@ impl Page for WebReader {
         c.add(
             Command::action(
                 CMD_RELOAD,
-                if matches!(self.view, View::Downloads) {
-                    "Reload downloads"
-                } else {
-                    "Reload page"
+                match self.view {
+                    View::Downloads => "Reload downloads",
+                    View::Error(_) => "Retry",
+                    _ => "Reload page",
                 },
             )
             .keys("r")
             .enabled(match &self.view {
-                View::Article | View::Error(_) | View::Links => {
+                View::Article | View::Links => {
                     self.article.as_ref().is_some_and(|a| a.url.is_some())
+                }
+                View::Error(_) => {
+                    self.article.as_ref().is_some_and(|a| a.url.is_some())
+                        || self.address.starts_with("http://")
+                        || self.address.starts_with("https://")
                 }
                 View::Downloads => true,
                 _ => false,
@@ -2371,6 +2698,11 @@ impl Page for WebReader {
                 .keys("l")
                 .opens()
                 .enabled(self.article_links() > 0),
+        );
+        c.add(
+            Command::action(CMD_CLEAR_CACHE, "Clear cache")
+                .keys("Ctrl+Shift+c")
+                .enabled(true),
         );
         c.add(
             Command::action(CMD_IMAGES, "Images")
@@ -2423,6 +2755,21 @@ impl Page for WebReader {
                         && self.dl_job.is_none(),
                 ),
         );
+        c.add(
+            Command::action(CMD_REMOVE_HISTORY, "Remove from history")
+                .keys("del")
+                .enabled(matches!(self.view, View::History) && !self.history_log.is_empty()),
+        );
+        c.add(
+            Command::action(CMD_OPEN_FOLDER, "Open Downloads folder")
+                .keys("Ctrl+o")
+                .enabled(true),
+        );
+        c.add(
+            Command::action(CMD_CANCEL_DOWNLOAD, "Cancel download")
+                .keys("Ctrl+c")
+                .enabled(self.dl_job.is_some()),
+        );
         if let View::Article = self.view {
             c.add(
                 Command::action(CMD_SCROLL_UP, "Scroll up")
@@ -2451,6 +2798,35 @@ impl Page for WebReader {
                 Command::action(CMD_BOTTOM, "Bottom")
                     .keys("end")
                     .keys_only(),
+            );
+            c.add(
+                Command::action(CMD_FIND, "Find in page")
+                    .keys("Ctrl+f")
+                    .opens(),
+            );
+            c.add(
+                Command::action(CMD_FIND_NEXT, "Next match")
+                    .keys("n")
+                    .enabled(!self.find_matches.is_empty()),
+            );
+            c.add(
+                Command::action(CMD_FIND_PREV, "Previous match")
+                    .keys("p")
+                    .enabled(!self.find_matches.is_empty()),
+            );
+            c.add(
+                Command::action(CMD_CLEAR_FIND, "Clear find")
+                    .keys("Ctrl+Shift+f")
+                    .enabled(!self.find_query.is_empty()),
+            );
+            c.add(
+                Command::action(CMD_NEXT_LINK, "Next link")
+                    .keys("tab")
+                    .enabled(self.article_links() > 0),
+            );
+            c.add(
+                Command::action(CMD_OPEN_FOCUSED_LINK, "Open focused link")
+                    .enabled(self.article_focus_link.is_some()),
             );
         }
         if matches!(self.view, View::Images | View::Image) {
@@ -2517,13 +2893,7 @@ impl Page for WebReader {
             }
             CMD_HOME => self.view = View::Start,
             CMD_DOWNLOADS => self.show_downloads(cx),
-            CMD_LINKS => {
-                if self.article_links() > 0 {
-                    self.link_list.select(0);
-                    self.link_list.set_len(self.article_links());
-                    self.view = View::Links;
-                }
-            }
+            CMD_LINKS => self.show_links(),
             CMD_IMAGES => self.show_images(),
             CMD_VIDEOS => self.show_videos(),
             CMD_FORMS => self.show_forms(),
@@ -2538,6 +2908,16 @@ impl Page for WebReader {
             CMD_HISTORY => self.show_history(),
             CMD_CLEAR_HISTORY => self.ask_clear_history(cx),
             CMD_DELETE_DOWNLOAD => self.ask_delete_download(cx),
+            CMD_FIND => self.ask_find(cx),
+            CMD_FIND_NEXT => self.step_find(1),
+            CMD_FIND_PREV => self.step_find(-1),
+            CMD_CLEAR_FIND => self.clear_find_command(),
+            CMD_REMOVE_HISTORY => self.remove_selected_history(cx),
+            CMD_CLEAR_CACHE => self.clear_cache_dialog(cx),
+            CMD_OPEN_FOLDER => self.open_downloads_folder(cx),
+            CMD_CANCEL_DOWNLOAD => self.cancel_download(cx),
+            CMD_NEXT_LINK => self.focus_next_link(),
+            CMD_OPEN_FOCUSED_LINK => self.open_focused_link(cx),
             CMD_OPTION => {
                 if let Step::Nth(n) = _step
                     && let Some((form, fi)) = self.choosing.take()
@@ -2557,13 +2937,25 @@ impl Page for WebReader {
                 }
             }
             CMD_RELOAD => match self.view {
-                View::Article | View::Links | View::Error(_) => {
+                View::Article | View::Links => {
                     if let Some(url) = self.article.as_ref().and_then(|a| a.url.clone()) {
                         self.begin_navigate(url, false, true, cx);
-                    } else if matches!(self.view, View::Error(_)) {
-                        self.ask_address(cx);
                     } else {
                         cx.toast("This page came from a file.");
+                    }
+                }
+                View::Error(_) => {
+                    let url = if self.address.starts_with("http://")
+                        || self.address.starts_with("https://")
+                    {
+                        Some(self.address.clone())
+                    } else {
+                        self.article.as_ref().and_then(|a| a.url.clone())
+                    };
+                    if let Some(url) = url {
+                        self.begin_navigate(url, false, true, cx);
+                    } else {
+                        self.ask_address(cx);
                     }
                 }
                 View::Downloads => self.reload_downloads(),
@@ -2573,8 +2965,8 @@ impl Page for WebReader {
             CMD_SCROLL_DOWN => self.scroll_by(SCROLL_LINES as isize),
             CMD_PAGE_UP => self.scroll_by(-(self.page_lines() as isize)),
             CMD_PAGE_DOWN => self.scroll_by(self.page_lines() as isize),
-            CMD_TOP => self.scroll.set(0),
-            CMD_BOTTOM => self.scroll.set(self.max_first()),
+            CMD_TOP => self.scroll_to(0),
+            CMD_BOTTOM => self.scroll_to(self.max_first()),
             _ => {}
         }
     }
@@ -2626,6 +3018,17 @@ impl Page for WebReader {
                     self.delete_selected_download(cx);
                 }
             }
+            ASK_FIND => {
+                if let Answer::Yes(text) = answer {
+                    self.run_find(text, cx);
+                }
+            }
+            ASK_CLEAR_CACHE => {
+                if matches!(answer, Answer::Yes(_)) {
+                    self.cache.clear();
+                    cx.toast("Cache cleared");
+                }
+            }
             _ => {}
         }
     }
@@ -2651,10 +3054,12 @@ impl Page for WebReader {
                 }
                 Key::Up => self.scroll_by(-(SCROLL_LINES as isize)),
                 Key::Down => self.scroll_by(SCROLL_LINES as isize),
+                Key::Tab => self.focus_next_link(),
+                Key::Enter => self.open_focused_link(cx),
                 Key::Other(codes::PAGEUP) => self.scroll_by(-(self.page_lines() as isize)),
                 Key::Other(codes::PAGEDOWN) => self.scroll_by(self.page_lines() as isize),
-                Key::Other(codes::HOME) => self.scroll.set(0),
-                Key::Other(codes::END) => self.scroll.set(self.max_first()),
+                Key::Other(codes::HOME) => self.scroll_to(0),
+                Key::Other(codes::END) => self.scroll_to(self.max_first()),
                 _ => {}
             },
             View::Links => {
@@ -2733,10 +3138,13 @@ impl Page for WebReader {
         match &self.view {
             View::Start => true,
             View::Loading => {
-                cx.toast("Still loading the page");
+                self.cancel_nav(cx);
                 false
             }
             View::Article => {
+                if self.article_focus_link.take().is_some() {
+                    return false;
+                }
                 if !self.go_back() {
                     self.view = View::Start;
                 }
@@ -2752,7 +3160,13 @@ impl Page for WebReader {
             | View::Videos
             | View::Downloads
             | View::Error(_) => {
-                self.go_back();
+                if matches!(self.view, View::Image) && self.image_job.is_some() {
+                    self.clear_image();
+                    self.view = View::Images;
+                    cx.toast("Image loading cancelled");
+                } else {
+                    self.go_back();
+                }
                 false
             }
         }
@@ -2779,7 +3193,13 @@ impl Page for WebReader {
                 } else {
                     host(&self.address)
                 };
-                ui.notice("globe", None, "Opening the page", &note, &[]);
+                ui.notice(
+                    "globe",
+                    None,
+                    "Opening the page",
+                    &note,
+                    &[("Esc", "cancel")],
+                );
             }
             View::Article => self.draw_article(ui),
             View::Links => self.draw_links(ui),
@@ -2792,12 +3212,17 @@ impl Page for WebReader {
             View::Videos => self.draw_videos(ui),
             View::Downloads => self.draw_downloads(ui),
             View::Error(why) => {
+                let note = if self.address.is_empty() {
+                    why.clone()
+                } else {
+                    format!("{why}\n{}", self.address)
+                };
                 ui.notice(
                     "triangle-alert",
                     Some(Tone::Critical),
                     "Couldn't open the page",
-                    why,
-                    &[("Enter", "address"), ("Esc", "back")],
+                    &note,
+                    &[("Enter", "address"), ("r", "retry"), ("Esc", "back")],
                 );
             }
         }
@@ -2841,6 +3266,17 @@ impl Page for WebReader {
     }
 
     fn job(&mut self, job: Job, event: JobEvent, cx: &mut Cx) {
+        if self.orphan_jobs.iter().any(|(j, _)| *j == job) {
+            if matches!(event, JobEvent::Done(_))
+                && let Some(pos) = self.orphan_jobs.iter().position(|(j, _)| *j == job)
+            {
+                let (_, temp) = self.orphan_jobs.remove(pos);
+                if let Some(p) = temp {
+                    let _ = fs::remove_file(p);
+                }
+            }
+            return;
+        }
         if self.image_job.as_ref().is_some_and(|j| j.id == job) {
             if let JobEvent::Done(code) = event
                 && let Some(j) = self.image_job.take()
@@ -2912,11 +3348,28 @@ impl Page for WebReader {
             }
             return false;
         }
-        if matches!(self.view, View::Article)
-            && let PointerKind::Wheel(n) = e.kind
-        {
-            self.scroll_by(n as isize);
-            return true;
+        if matches!(self.view, View::Article) {
+            match e.kind {
+                PointerKind::Press => {
+                    let hit = self
+                        .link_rects
+                        .borrow()
+                        .iter()
+                        .rev()
+                        .find(|(r, _)| r.contains(e.x, e.y))
+                        .map(|(_, id)| *id);
+                    if let Some(id) = hit {
+                        self.article_focus_link = Some(id);
+                        self.open_link(id, cx);
+                        return true;
+                    }
+                }
+                PointerKind::Wheel(n) => {
+                    self.scroll_by(n as isize);
+                    return true;
+                }
+                _ => {}
+            }
         }
         false
     }
@@ -2928,7 +3381,21 @@ impl Page for WebReader {
         }
     }
 
-    fn stop(&mut self, _: &mut Cx) {
+    fn timer(&mut self, timer: Timer, cx: &mut Cx) {
+        if self.dl_timer == Some(timer) {
+            if let Some(j) = &self.dl_job {
+                self.dl_size = fs::metadata(&j.temp).map(|m| m.len()).unwrap_or(0);
+                cx.redraw();
+            } else if let Some(t) = self.dl_timer.take() {
+                cx.cancel(t);
+            }
+        }
+    }
+
+    fn stop(&mut self, cx: &mut Cx) {
+        if let Some(t) = self.dl_timer.take() {
+            cx.cancel(t);
+        }
         if let Some(j) = self.nav_job.take() {
             let _ = fs::remove_file(j.temp);
         }
@@ -2937,6 +3404,11 @@ impl Page for WebReader {
         }
         if let Some(j) = self.image_job.take() {
             let _ = fs::remove_file(j.temp);
+        }
+        for (_, temp) in self.orphan_jobs.drain(..) {
+            if let Some(p) = temp {
+                let _ = fs::remove_file(p);
+            }
         }
         self.clear_image();
     }

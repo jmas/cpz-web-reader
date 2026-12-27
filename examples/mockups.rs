@@ -48,6 +48,7 @@ fn each_scene(mut each: impl FnMut(&str, &mut Driver)) {
         ("09-bookmarks", "j", 100),
         ("10-history", "h", 100),
         ("11-videos", "t", 100),
+        ("12-find", "ctrl+f\ntype notes\nenter", 100),
     ];
     for &(name, keys, wait_ms) in scenes {
         let h = setup(name);

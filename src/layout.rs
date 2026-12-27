@@ -1,6 +1,7 @@
 //! Lays a document out into rows of styled text for a panel width.
 
 use crate::markdown::{Block, Doc, Inline};
+use gh0st_app::gfx::color::mix;
 use gh0st_app::gfx::font::Font;
 use gh0st_app::gfx::theme::Theme;
 use gh0st_app::gfx::{Canvas, Color, Rect};
@@ -11,7 +12,7 @@ pub struct Run {
     pub text: String,
     pub font: Font,
     pub color: Color,
-    pub link: bool,
+    pub link: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,7 +41,7 @@ struct Part {
     text: String,
     font: Font,
     color: Color,
-    link: bool,
+    link: Option<usize>,
 }
 
 struct Word {
@@ -167,7 +168,7 @@ pub fn layout(doc: &Doc, t: &Theme, width: i32) -> Layout {
                                 text: chunk,
                                 font: t.f.mono,
                                 color: t.c.fg,
-                                link: false,
+                                link: None,
                             }],
                             h: t.m.note_h,
                             bar: false,
@@ -215,7 +216,7 @@ fn words(spans: &[Inline], t: &Theme, mode: Mode, base_color: Option<Color>) -> 
                         text: std::mem::take(&mut buf),
                         font,
                         color,
-                        link: sp.style.link.is_some(),
+                        link: sp.style.link,
                     });
                 }
                 if !cur.is_empty() {
@@ -232,7 +233,7 @@ fn words(spans: &[Inline], t: &Theme, mode: Mode, base_color: Option<Color>) -> 
                 text: buf,
                 font,
                 color,
-                link: sp.style.link.is_some(),
+                link: sp.style.link,
             });
         }
     }
@@ -320,7 +321,7 @@ fn flow(
                         text: p.text.clone(),
                         font: p.font,
                         color: p.color,
-                        link: false,
+                        link: None,
                     });
                     *x += p.width + prefix_gap;
                 }
@@ -349,7 +350,7 @@ fn flow(
                     text: " ".to_string(),
                     font: primary,
                     color: t.c.fg,
-                    link: false,
+                    link: None,
                 });
                 x += space_w;
             }
@@ -472,6 +473,8 @@ pub fn draw(
     x: i32,
     r: Rect,
     scrollbar: bool,
+    focus: Option<usize>,
+    find: Option<(&str, usize)>,
 ) -> usize {
     let mut y = r.y;
     let mut drawn = 0usize;
@@ -491,8 +494,25 @@ pub fn draw(
                 for run in &line.runs {
                     let base = y + (line.h + run.font.cap()) / 2;
                     let sx = x + run.x;
+                    let w = run.font.measure(&run.text);
+                    if run.link.is_some() && run.link == focus {
+                        c.fill(
+                            Rect::new(sx, y + 2, w.max(1), (line.h - 4).max(2)),
+                            mix(t.c.bg, t.c.accent, 70),
+                        );
+                    }
+                    if let Some((query, _)) = find {
+                        for (a, b) in find_ranges(&run.text, query) {
+                            let px = sx + run.font.measure(&run.text[..a]);
+                            let pw = run.font.measure(&run.text[a..b]);
+                            c.fill(
+                                Rect::new(px, y + 2, pw.max(1), (line.h - 4).max(2)),
+                                mix(t.c.bg, t.c.accent, 84),
+                            );
+                        }
+                    }
                     let end = run.font.draw(c, sx, base, &run.text, run.color);
-                    if run.link {
+                    if run.link.is_some() {
                         c.hline(sx, end, base + 2, run.color);
                     }
                 }
@@ -512,4 +532,74 @@ pub fn draw(
         );
     }
     drawn
+}
+
+/// Screen rectangles of link runs drawn with `first` at the top of `r`.
+pub fn link_hits(lines: &[Line], first: usize, x: i32, r: Rect) -> Vec<(Rect, usize)> {
+    let mut out = Vec::new();
+    let mut y = r.y;
+    for line in lines.iter().skip(first) {
+        if y + line.h > r.y + r.h + 1 {
+            break;
+        }
+        if matches!(line.kind, Kind::Text | Kind::Code) {
+            for run in &line.runs {
+                if let Some(id) = run.link {
+                    let w = run.font.measure(&run.text);
+                    out.push((Rect::new(x + run.x, y, w.max(1), line.h), id));
+                }
+            }
+        }
+        y += line.h;
+    }
+    out
+}
+
+/// First line that draws link `id`.
+pub fn link_line(lines: &[Line], id: usize) -> Option<usize> {
+    lines
+        .iter()
+        .position(|l| l.runs.iter().any(|r| r.link == Some(id)))
+}
+
+fn line_text(line: &Line) -> String {
+    let mut s = String::new();
+    for r in &line.runs {
+        s.push_str(&r.text);
+    }
+    s
+}
+
+/// Lines that contain `query`, ignoring case.
+pub fn find_matches(lines: &[Line], query: &str) -> Vec<usize> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| line_text(l).to_lowercase().contains(&q))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+fn find_ranges(hay: &str, query: &str) -> Vec<(usize, usize)> {
+    let q = query.to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let lower = hay.to_lowercase();
+    if lower.len() != hay.len() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    while let Some(i) = lower[at..].find(&q) {
+        let a = at + i;
+        let b = a + q.len();
+        out.push((a, b));
+        at = b;
+    }
+    out
 }

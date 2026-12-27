@@ -23,11 +23,16 @@ you fill and submit simple HTML forms.
   `Upgrade-Insecure-Requests`, `Sec-Fetch-*`, referer on links and a cookie
   jar in `~/.cache/cpz-web-reader/cookies.txt`.
 - Back and Forward history, Start page and Reload, in the menu and on
-  Left/Right (`z`/`c`).
-- Links lists every link. File links download to `~/Downloads`; binary
-  responses to page links are saved there too. Downloads lists the folder,
-  newest first, and Enter opens a file in its app; `x` or Delete on key 4
-  removes the selected file after a hold-to-confirm dialog.
+  Left/Right (`z`/`c`). Back and Forward return to the reading position on
+  that page. Esc cancels a page load, and an error screen retries with `r`.
+- Links in the article can be clicked, or focused with Tab and opened with
+  Enter; Esc clears the focus. Links lists every link. File links download
+  to `~/Downloads`; binary responses to page links are saved there too.
+  Downloads lists the folder, newest first, and Enter opens a file in its
+  app; progress shows the bytes saved, `Ctrl+c` or Cancel on key 4 stops a
+  running download, `Ctrl+o` opens the folder in Files, and `x` or Delete
+  on key 4 removes the selected file after a hold-to-confirm dialog. A
+  duplicate name is saved with a numbered suffix and the toast explains it.
 - Forms lists every HTML form and is on the article's main bar on key 4.
   Text, password and textarea fields open a dialog; checkboxes toggle;
   selects and radio groups open a picker; hidden fields are kept; the last
@@ -46,26 +51,36 @@ you fill and submit simple HTML forms.
 - Save page (`s`) asks Files where to save the current document, defaulting
   to the page title with `.md`, and writes its readable Markdown. Open it
   again with `o`, `gh0st open`, or the desktop entry.
+- Find in page (`Ctrl+f`) tints matches, scrolls to the current one and
+  steps with `n` and `p`; `Ctrl+Shift+f` clears it.
 - Google Search needs JavaScript and answers with a script-only shell; the
   app says so and suggests Bing or DuckDuckGo instead of showing an empty
   page.
 - Fetched pages and decoded images are kept in a fixed 32 MiB disk cache at
   `~/.cache/cpz-web-reader/cache`. Least recently used entries are evicted
-  first. Reopening uses the cache; Reload bypasses it and refreshes the entry.
+  first. Reopening uses the cache and marks the page `CACHED`; Reload
+  bypasses it and refreshes the entry. `Clear cache` (`Ctrl+Shift+c`) shows
+  the size and asks first.
+- Lists show counts in the top bar (`Links (12)`, `Images (5)`) and keep the
+  selected row when returning to the list.
 
 ## Keys
 
 | Key | Does |
 |---|---|
-| Enter | Open Address on start/error; open a link, form, field or file |
+| Enter | Open Address on start/error; open the focused article link, or a link, form, field or file |
 | Left, Right (z, c) | Back and Forward through pages |
 | Up, Down | Scroll the article; move in lists |
 | Fn+L, Fn+M | A screen up or down |
 | Fn+K, Fn+N | Top or bottom of the article |
-| Esc | Back to the article, the previous page, or the start screen |
-| 4 | Forms on an article; Clear in History; Delete in Downloads |
+| Tab, Enter | Focus the next article link, then open it |
+| Ctrl+F, n, p, Ctrl+Shift+F | Find in page, next match, previous match, clear find |
+| Ctrl+O, Ctrl+Shift+C | Open Downloads folder in Files; clear cache |
+| Esc | Cancel a load, clear link focus, back to the article or previous page, or the start screen |
+| r | Reload, Retry after an error, or reload Downloads |
+| 4 | Forms on an article; Clear in History; Cancel or Delete in Downloads |
 | 5, 6, 7 | Links or Page, Saved or Reload, Address |
-| 8 | Menu: Open address, Open file, Save page, Copy URL, Open clipboard URL, Back, Forward, Reload, Start page, Bookmark, Bookmarks, History, Clear history, Downloads, Delete download, Links, Images, Videos, Forms |
+| 8 | Menu: Open address, Open file, Save page, Copy URL, Open clipboard URL, Back, Forward, Reload, Start page, Bookmark, Bookmarks, History, Clear history, Remove from history, Downloads, Delete download, Open Downloads folder, Cancel download, Clear cache, Links, Images, Videos, Forms, Find in page, Next link |
 
 ## Build
 

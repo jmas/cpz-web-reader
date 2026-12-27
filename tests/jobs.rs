@@ -210,7 +210,7 @@ fn fills_and_submits_a_form() {
     assert_eq!(d.title(), "Search Page");
     d.keys("m");
     d.frame();
-    assert_eq!(d.title(), "Forms");
+    assert_eq!(d.title(), "Forms (1)");
     assert!(d.lint().is_empty(), "{:?}", d.lint());
     d.keys("enter");
     d.frame();
@@ -393,7 +393,7 @@ fn lists_and_views_an_image() {
     assert_eq!(d.title(), "Pics");
     d.keys("i");
     d.frame();
-    assert_eq!(d.title(), "Images");
+    assert_eq!(d.title(), "Images (3)");
     assert!(d.lint().is_empty(), "{:?}", d.lint());
     d.keys("enter");
     d.jobs(3000);
@@ -441,7 +441,7 @@ fn lists_and_views_an_image() {
     assert_eq!(fs::read(&out).unwrap(), fs::read(&icon).unwrap());
     assert_eq!(d.toast(), Some("Saved saved-picture.png"));
     d.keys("esc");
-    assert_eq!(d.title(), "Images");
+    assert_eq!(d.title(), "Images (3)");
     let _ = fs::remove_dir_all(&h);
 }
 
@@ -472,7 +472,7 @@ fn opens_the_link_wrapping_an_image() {
     d.frame();
     d.keys("i");
     d.frame();
-    assert_eq!(d.title(), "Images");
+    assert_eq!(d.title(), "Images (1)");
     d.keys("4");
     d.jobs(3000);
     d.frame();
@@ -505,7 +505,7 @@ fn lists_a_video_and_opens_it_in_media_after_downloading() {
     assert_eq!(d.title(), "Video page");
     d.keys("t");
     d.frame();
-    assert_eq!(d.title(), "Videos");
+    assert_eq!(d.title(), "Videos (1)");
     assert!(d.lint().is_empty(), "{:?}", d.lint());
     d.keys("enter");
     d.jobs(3000);
@@ -625,6 +625,8 @@ fn caches_pages_and_images_and_reload_fetches_again() {
     d.keys("enter");
     d.frame();
     assert_eq!(d.title(), "Cached Page");
+    assert_eq!(d.toast(), Some("Opened from cache"));
+    assert_eq!(d.status().as_deref(), Some("CACHED"));
     assert_eq!(calls(), ["https://example.com/cached"]);
     // Reload bypasses the cache and refreshes it.
     d.keys("r");
@@ -644,7 +646,7 @@ fn caches_pages_and_images_and_reload_fetches_again() {
     assert_eq!(calls().len(), 3);
     d.keys("esc");
     d.frame();
-    assert_eq!(d.title(), "Images");
+    assert_eq!(d.title(), "Images (1)");
     d.keys("enter");
     d.frame();
     assert_eq!(d.title(), "Pic");
@@ -652,5 +654,244 @@ fn caches_pages_and_images_and_reload_fetches_again() {
     assert_eq!(calls().iter().filter(|c| c.ends_with("pic.png")).count(), 1);
     let cache_dir = h.join(".cache/cpz-web-reader/cache");
     assert!(fs::read_dir(&cache_dir).unwrap().next().is_some());
+    // Clear the cache from the menu and check the next open fetches again.
+    d.keys("ctrl+shift+c");
+    d.frame();
+    assert_eq!(d.dialog().map(|x| x.0), Some("Clear cache?"));
+    d.keys("enter");
+    d.frame();
+    assert_eq!(d.toast(), Some("Cache cleared"));
+    assert!(!cache_dir.exists());
+    d.keys("b");
+    d.keys("enter");
+    d.keys("type example.com/cached");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Cached Page");
+    assert_eq!(calls().len(), 4);
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn article_links_open_by_tab_enter_and_click() {
+    let _one = ONE.lock().unwrap();
+    let h = home("article-links");
+    let page = h.join("pick.md");
+    fs::write(
+        &page,
+        "# Pick one\n\n[Go A](https://example.com/a)\n\nSecond paragraph with [Go B](https://example.com/b) inside it.\n",
+    )
+    .unwrap();
+    let curl = h.join("fake-link-pages");
+    let script = "#!/bin/sh\nout=''\nlast=''\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = '-o' ]; then shift; out=\"$1\"; fi\n  last=\"$1\"\n  shift\ndone\ncase \"$last\" in\n  */a) title='Page A';;\n  *) title='Page B';;\nesac\ncat > \"$out\" <<EOF\n<!doctype html><html><head><title>$title</title></head><body><article><h1>$title</h1><p>Enough readable text for the article extractor to keep this page in the test.</p></article></body></html>\nEOF\nprintf '200\\ttext/html; charset=utf-8\\t%s\\n' \"$last\"\nexit 0\n";
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.open(&[page.as_path()]);
+    d.frame();
+    assert_eq!(d.title(), "Pick one");
+    // Tab focuses the first link and Enter opens it.
+    d.keys("tab\nenter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Page A");
+    // Back, then click the first link in the article.
+    d.keys("z");
+    d.frame();
+    assert_eq!(d.title(), "Pick one");
+    d.click(20, 62);
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Page A");
+    // Back and use the Links list; its selection survives a trip to a page.
+    d.keys("z");
+    d.frame();
+    d.keys("l");
+    d.frame();
+    d.keys("down\nenter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Page B");
+    d.keys("z");
+    d.frame();
+    assert_eq!(d.title(), "Pick one");
+    d.keys("l");
+    d.frame();
+    assert_eq!(d.title(), "Links (2)");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Page B");
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn back_restores_the_reading_position() {
+    let _one = ONE.lock().unwrap();
+    let h = home("scroll-back");
+    let page = h.join("long.md");
+    let mut body = String::from("# Long page\n\n[Next](https://example.com/two)\n\n");
+    for i in 1..=30 {
+        body.push_str(&format!(
+            "Paragraph {i} has enough words to make the article scroll on the small panel.\n\n"
+        ));
+    }
+    fs::write(&page, body).unwrap();
+    let curl = h.join("fake-two");
+    let script = "#!/bin/sh\nout=''\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = '-o' ]; then shift; out=\"$1\"; fi\n  shift\ndone\ncat > \"$out\" <<'EOF'\n<!doctype html><html><head><title>Page Two</title></head><body><article><h1>Page Two</h1><p>Enough text for the second page of the reading position test.</p></article></body></html>\nEOF\nprintf '200\\ttext/html; charset=utf-8\\thttps://example.com/two\\n'\nexit 0\n";
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.open(&[page.as_path()]);
+    d.frame();
+    d.keys("x\nx\nx\nx\nx\nx");
+    d.frame();
+    let scrolled = d.frame().pixels().to_vec();
+    d.keys("l\nenter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Page Two");
+    d.keys("z");
+    d.frame();
+    assert_eq!(d.title(), "Long page");
+    assert_eq!(d.frame().pixels(), scrolled.as_slice());
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn cancels_a_page_load_and_retries_after_an_error() {
+    let _one = ONE.lock().unwrap();
+    let h = home("cancel-retry");
+    let log = h.join("calls.txt");
+    let curl = h.join("fake-cancel-curl");
+    let script = format!(
+        "#!/bin/sh\nout=''\nlast=''\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = '-o' ]; then out=\"$a\"; fi\n  prev=\"$a\"\n  last=\"$a\"\ndone\nprintf '%s\\n' \"$last\" >> '{log}'\ncase \"$last\" in\n  *slow*) sleep 1; printf 'Late Page' > \"$out\"; printf '200\\ttext/html\\thttps://example.com/slow\\n' ;;\n  *retry*)\n    n=$(cat '{count}' 2>/dev/null || echo 0)\n    n=$((n + 1))\n    echo \"$n\" > '{count}'\n    if [ \"$n\" = 1 ]; then\n      printf '500\\ttext/html\\thttps://example.com/retry\\n'\n    else\n      cat > \"$out\" <<'EOF'\n<!doctype html><html><head><title>Retried Page</title></head><body><article><h1>Retried Page</h1><p>Enough readable text to show the retried page after the error.</p></article></body></html>\nEOF\n      printf '200\\ttext/html; charset=utf-8\\thttps://example.com/retry\\n'\n    fi ;;\nesac\nexit 0\n",
+        log = log.display(),
+        count = h.join("retry-count").display()
+    );
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.frame();
+    d.keys("enter");
+    d.keys("type example.com/slow");
+    d.keys("enter");
+    d.keys("esc");
+    d.frame();
+    assert_eq!(d.toast(), Some("Loading cancelled"));
+    assert_eq!(d.title(), "Web Reader");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    d.jobs(1500);
+    d.keys("enter");
+    d.keys("type example.com/retry");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Couldn't open");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    d.keys("r");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Retried Page");
+    let calls = fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        calls.lines().filter(|l| l.ends_with("/retry")).count(),
+        2,
+        "{calls}"
+    );
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn cancels_a_download_and_reports_a_running_duplicate() {
+    let _one = ONE.lock().unwrap();
+    let h = home("cancel-download");
+    let page = write_page(&h);
+    let curl = h.join("fake-slow-curl");
+    let script = "#!/bin/sh\nout=''\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = '-o' ]; then shift; out=\"$1\"; fi\n  shift\ndone\nsleep 1\nprintf 'PDF' > \"$out\"\nexit 0\n";
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.open(&[page.as_path()]);
+    d.frame();
+    d.keys("l\nenter");
+    d.frame();
+    assert_eq!(d.title(), "Downloads");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    d.keys("esc");
+    d.frame();
+    d.keys("l\nenter");
+    d.frame();
+    assert_eq!(d.toast(), Some("Already downloading report.pdf"));
+    d.keys("d");
+    d.frame();
+    d.keys("4");
+    d.frame();
+    assert_eq!(d.toast(), Some("Download cancelled"));
+    assert_eq!(d.title(), "Downloads");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    assert!(!h.join("Downloads/report.pdf").exists());
+    d.jobs(1500);
+    assert!(!h.join("Downloads/report.pdf").exists());
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn renames_a_duplicate_download_and_opens_the_folder() {
+    let _one = ONE.lock().unwrap();
+    let h = home("duplicate-download");
+    let page = write_page(&h);
+    let downloads = h.join("Downloads");
+    fs::create_dir_all(&downloads).unwrap();
+    fs::write(downloads.join("report.pdf"), "OLD").unwrap();
+    let curl = fake_curl(&h, "NEW");
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.open(&[page.as_path()]);
+    d.frame();
+    d.keys("l\nenter");
+    d.jobs(3000);
+    d.frame();
+    let renamed = downloads.join("report (1).pdf");
+    assert_eq!(fs::read(&renamed).unwrap(), b"NEW");
+    assert_eq!(
+        d.toast(),
+        Some("Saved as report (1).pdf. A file with that name already existed.")
+    );
+    d.keys("ctrl+o");
+    let opened = d.opened_requests();
+    let last = opened.last().unwrap();
+    assert_eq!(last.0.as_deref(), Some("files"));
+    assert_eq!(last.1, downloads);
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn removes_one_history_entry() {
+    let _one = ONE.lock().unwrap();
+    let h = home("remove-history");
+    let curl = fake_page_curl(
+        &h,
+        "<!doctype html><html><head><title>Stored Page</title></head><body><article><h1>Stored Page</h1><p>Enough text for the article reader to record this visit in history.</p></article></body></html>",
+        "text/html; charset=utf-8",
+        "https://example.com/stored",
+    );
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.frame();
+    d.keys("enter");
+    d.keys("type example.com/stored");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    d.keys("h");
+    d.frame();
+    assert_eq!(d.title(), "History");
+    d.keys("delete");
+    d.frame();
+    assert_eq!(d.toast(), Some("Removed from history"));
+    assert_eq!(d.title(), "History");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    let saved = h.join(".local/share/cpz-web-reader/history.txt");
+    assert_eq!(fs::read_to_string(&saved).unwrap(), "");
     let _ = fs::remove_dir_all(&h);
 }

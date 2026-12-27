@@ -29,6 +29,23 @@ impl DiskCache {
         &self.dir
     }
 
+    /// Bytes currently stored in the cache folder.
+    pub fn size(&self) -> u64 {
+        let Ok(rd) = fs::read_dir(&self.dir) else {
+            return 0;
+        };
+        rd.flatten()
+            .filter_map(|e| e.metadata().ok())
+            .filter(|m| m.is_file())
+            .map(|m| m.len())
+            .sum()
+    }
+
+    /// Removes every cached page and image.
+    pub fn clear(&self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+
     pub fn get_page(&self, url: &str) -> Option<(String, String, Vec<u8>)> {
         let base = self.entry(url, "page");
         let meta_path = base.with_extension("meta");
@@ -186,6 +203,19 @@ mod tests {
         c.put_image("https://e.test/three", &[3u8; 40]);
         assert!(c.get_image("https://e.test/two").is_some());
         assert!(c.get_image("https://e.test/three").is_some());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn reports_its_size_and_can_be_cleared() {
+        let d = dir("size");
+        let c = DiskCache::with_budget(d.clone(), 1024);
+        assert_eq!(c.size(), 0);
+        c.put_image("https://e.test/a", &[1u8; 40]);
+        assert_eq!(c.size(), 40);
+        c.clear();
+        assert_eq!(c.size(), 0);
+        assert!(c.get_image("https://e.test/a").is_none());
         let _ = fs::remove_dir_all(&d);
     }
 }

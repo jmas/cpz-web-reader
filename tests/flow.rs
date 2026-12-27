@@ -44,7 +44,7 @@ fn opens_a_local_page_and_shows_its_links() {
 
     d.keys("l");
     d.frame();
-    assert_eq!(d.title(), "Links");
+    assert_eq!(d.title(), "Links (2)");
     assert!(d.lint().is_empty(), "{:?}", d.lint());
     d.keys("esc");
     assert_eq!(d.title(), "Test Page");
@@ -151,6 +151,52 @@ fn saves_a_page_to_disk_and_opens_it_again() {
     d.answer_pick(Some(vec![out.clone()]));
     d.frame();
     assert_eq!(d.title(), "Test Page");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn finds_text_and_steps_through_matches() {
+    let h = home("find");
+    let page = h.join("notes.md");
+    let mut body = String::from("# Notes\n\n");
+    body.push_str(
+        "First line has needle here and enough other words to fill a row on the panel.\n\n",
+    );
+    for i in 1..=10 {
+        body.push_str(&format!(
+            "Paragraph {i} is plain filler text that takes up room in the article layout.\n\n"
+        ));
+    }
+    body.push_str("Another needle appears near the end of the page.\n");
+    fs::write(&page, body).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()));
+    d.open(&[page.as_path()]);
+    d.frame();
+    let before = d.frame().pixels().to_vec();
+    d.keys("ctrl+f");
+    assert_eq!(d.dialog().map(|x| x.0), Some("Find in page"));
+    d.keys("type needle");
+    d.keys("enter");
+    d.frame();
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    assert_ne!(
+        d.frame().pixels(),
+        before.as_slice(),
+        "the first match scrolls into view"
+    );
+    d.keys("n");
+    d.frame();
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    d.keys("p");
+    d.frame();
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    d.keys("ctrl+f");
+    d.keys("type zzzzz");
+    d.keys("enter");
+    assert_eq!(d.toast(), Some("No matches"));
+    d.keys("ctrl+shift+f");
+    d.frame();
     assert!(d.lint().is_empty(), "{:?}", d.lint());
     let _ = fs::remove_dir_all(&h);
 }
