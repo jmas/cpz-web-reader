@@ -122,3 +122,35 @@ fn start_opens_bookmarks_and_history_without_a_page() {
     assert_eq!(d.title(), "Bookmarks");
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn saves_a_page_to_disk_and_opens_it_again() {
+    let h = home("save-open");
+    let path = write_page(&h);
+    let mut d = Driver::new(WebReader::with_home(h.clone()));
+    d.open(&[path.as_path()]);
+    d.frame();
+    assert_eq!(d.title(), "Test Page");
+    d.keys("s");
+    let picks = d.picks();
+    assert_eq!(picks.len(), 1);
+    assert_eq!(picks[0].mode, gh0st_app::PickMode::Save);
+    assert_eq!(picks[0].name, "Test Page.md");
+    let out = h.join("saved.md");
+    d.answer_pick(Some(vec![out.clone()]));
+    d.frame();
+    let text = fs::read_to_string(&out).unwrap();
+    assert!(text.contains("# Test Page"), "{text}");
+    assert!(text.contains("Hello **reader**"), "{text}");
+    d.keys("esc");
+    assert_eq!(d.title(), "Web Reader");
+    d.keys("o");
+    let picks = d.picks();
+    assert_eq!(picks.len(), 1);
+    assert_eq!(picks[0].mode, gh0st_app::PickMode::Open);
+    d.answer_pick(Some(vec![out.clone()]));
+    d.frame();
+    assert_eq!(d.title(), "Test Page");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    let _ = fs::remove_dir_all(&h);
+}

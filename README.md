@@ -39,8 +39,12 @@ you fill and submit simple HTML forms.
   Bookmarks `k` removes the selected one. The start screen has chips for
   Bookmarks (`5`), Saved (`6`) and History (`7`), so saved pages open
   before typing an address.
-- Local `.html`, `.htm`, `.xhtml`, `.md` and text files open without a
-  network fetch.
+- Open file (`o`) asks Files for a page or text file and loads it into the
+  reader; local `.html`, `.htm`, `.xhtml`, `.md` and text files open without
+  a network fetch.
+- Save page (`s`) asks Files where to save the current document, defaulting
+  to the page title with `.md`, and writes its readable Markdown. Open it
+  again with `o`, `gh0st open`, or the desktop entry.
 - Google Search needs JavaScript and answers with a script-only shell; the
   app says so and suggests Bing or DuckDuckGo instead of showing an empty
   page.
@@ -57,7 +61,7 @@ you fill and submit simple HTML forms.
 | Esc | Back to the article, the previous page, or the start screen |
 | 4 | Forms on an article |
 | 5, 6, 7 | Links or Page, Saved or Reload, Address |
-| 8 | Menu: Open address, Back, Forward, Reload, Start page, Bookmark, Bookmarks, History, Downloads, Links, Forms |
+| 8 | Menu: Open address, Open file, Save page, Back, Forward, Reload, Start page, Bookmark, Bookmarks, History, Downloads, Links, Forms |
 
 ## Build
 

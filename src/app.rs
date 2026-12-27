@@ -9,6 +9,7 @@ use gh0st_app::codes;
 use gh0st_app::gfx::Rect;
 use gh0st_app::gfx::theme::Theme;
 use gh0st_app::prelude::*;
+use gh0st_app::{Pick, PickSpec};
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io::Read;
@@ -32,7 +33,9 @@ const CMD_FORMS: u32 = 18;
 const CMD_BOOKMARK: u32 = 26;
 const CMD_BOOKMARKS: u32 = 27;
 const CMD_HISTORY: u32 = 28;
+const CMD_OPEN_FILE: u32 = 29;
 const CMD_OPTION: u32 = 30;
+const CMD_SAVE_PAGE: u32 = 31;
 const CMD_SCROLL_UP: u32 = 20;
 const CMD_SCROLL_DOWN: u32 = 21;
 const CMD_PAGE_UP: u32 = 22;
@@ -70,8 +73,15 @@ struct Article {
     url: Option<String>,
     title: String,
     host: String,
+    markdown: String,
     doc: Doc,
     forms: Vec<Form>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PickAction {
+    Open,
+    Save,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,6 +142,7 @@ pub struct WebReader {
     history_log: Vec<LinkEntry>,
     bookmarks_list: List,
     history_list: List,
+    picking: Option<(Pick, PickAction)>,
 }
 
 impl WebReader {
@@ -169,6 +180,7 @@ impl WebReader {
             history_log: Vec::new(),
             bookmarks_list: List::stopping(),
             history_list: List::stopping(),
+            picking: None,
         }
     }
 
@@ -639,6 +651,104 @@ impl WebReader {
         true
     }
 
+    fn files_folder(&self) -> PathBuf {
+        let docs = self.home.join("Documents");
+        if docs.is_dir() {
+            docs
+        } else {
+            self.home.clone()
+        }
+    }
+
+    fn save_default_name(&self) -> String {
+        let title = self
+            .article
+            .as_ref()
+            .map(|a| a.title.as_str())
+            .unwrap_or("page");
+        let mut clean = String::new();
+        for ch in title.chars() {
+            if ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+            {
+                clean.push(' ');
+            } else {
+                clean.push(ch);
+            }
+        }
+        let name = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut name = name.trim_matches('.').trim().to_string();
+        if name.is_empty() {
+            name = "page".into();
+        }
+        if name.chars().count() > 60 {
+            name = name.chars().take(60).collect();
+        }
+        if !(name.to_ascii_lowercase().ends_with(".md")
+            || name.to_ascii_lowercase().ends_with(".markdown"))
+        {
+            name.push_str(".md");
+        }
+        name
+    }
+
+    fn ask_open_file(&mut self, cx: &mut Cx) {
+        let spec = PickSpec::open()
+            .filter(
+                "Pages and text",
+                &[
+                    "text/html",
+                    "application/xhtml+xml",
+                    "text/markdown",
+                    "text/plain",
+                    "*.html",
+                    "*.htm",
+                    "*.xhtml",
+                    "*.md",
+                    "*.markdown",
+                    "*.txt",
+                ],
+            )
+            .starting_in(&self.files_folder());
+        let pick = cx.pick(spec);
+        self.picking = Some((pick, PickAction::Open));
+    }
+
+    fn ask_save_page(&mut self, cx: &mut Cx) {
+        if self.article.as_ref().is_none_or(|a| a.markdown.is_empty()) {
+            cx.toast("No page to save");
+            return;
+        }
+        let spec = PickSpec::save(&self.save_default_name())
+            .filter("Markdown", &["text/markdown", "*.md"])
+            .starting_in(&self.files_folder());
+        let pick = cx.pick(spec);
+        self.picking = Some((pick, PickAction::Save));
+    }
+
+    fn save_to(&mut self, path: &Path, cx: &mut Cx) {
+        let Some(markdown) = self.article.as_ref().map(|a| a.markdown.clone()) else {
+            return;
+        };
+        let mut path = path.to_path_buf();
+        if path.extension().is_none() {
+            path.set_extension("md");
+        }
+        match fs::write(&path, markdown) {
+            Ok(()) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                cx.toast_tone(Tone::Ok, &format!("Saved {name}"));
+                cx.recent(&path);
+            }
+            Err(_) => cx.toast_tone(
+                Tone::Critical,
+                "Couldn't save the file. Pick another folder.",
+            ),
+        }
+    }
+
     fn ask_address(&mut self, cx: &mut Cx) {
         let mut d = Dialog::text("Address", "example.com").yes("open");
         if !matches!(self.view, View::Start)
@@ -892,6 +1002,7 @@ impl WebReader {
             url: None,
             title,
             host: String::new(),
+            markdown,
             doc,
             forms,
         });
@@ -1053,6 +1164,7 @@ impl WebReader {
             url: Some(final_url.clone()),
             title: title.clone(),
             host: host_name,
+            markdown,
             doc,
             forms,
         };
@@ -1415,6 +1527,21 @@ impl Page for WebReader {
                 .opens(),
         );
         c.add(
+            Command::action(CMD_OPEN_FILE, "Open file")
+                .keys("o")
+                .opens()
+                .enabled(!matches!(self.view, View::Loading)),
+        );
+        c.add(
+            Command::action(CMD_SAVE_PAGE, "Save page")
+                .keys("s")
+                .enabled(
+                    self.article
+                        .as_ref()
+                        .is_some_and(|a| !a.markdown.is_empty()),
+                ),
+        );
+        c.add(
             Command::action(CMD_BACK, "Back")
                 .keys("z")
                 .opens()
@@ -1521,6 +1648,8 @@ impl Page for WebReader {
     fn command(&mut self, id: u32, _step: Step, cx: &mut Cx) {
         match id {
             CMD_ADDRESS => self.ask_address(cx),
+            CMD_OPEN_FILE => self.ask_open_file(cx),
+            CMD_SAVE_PAGE => self.ask_save_page(cx),
             CMD_BACK => {
                 self.go_back();
             }
@@ -1763,6 +1892,30 @@ impl Page for WebReader {
                 );
             }
         }
+    }
+
+    fn picked(&mut self, pick: Pick, paths: Option<Vec<PathBuf>>, cx: &mut Cx) {
+        let Some((want, action)) = self.picking else {
+            return;
+        };
+        if want != pick {
+            return;
+        }
+        self.picking = None;
+        let Some(path) = paths.and_then(|mut p| {
+            if p.is_empty() {
+                None
+            } else {
+                Some(p.remove(0))
+            }
+        }) else {
+            return;
+        };
+        match action {
+            PickAction::Open => self.load_local(&path, cx),
+            PickAction::Save => self.save_to(&path, cx),
+        }
+        cx.redraw();
     }
 
     fn opened(&mut self, paths: &[PathBuf], cx: &mut Cx) {
