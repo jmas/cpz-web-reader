@@ -2750,6 +2750,7 @@ impl Page for WebReader {
         let chip = |_key, icon, word, cmd| Chip::new(icon, word).runs(cmd);
         match &self.view {
             View::Start => Bars::top()
+                .chip(4, Chip::new("globe", "Address").runs(CMD_ADDRESS))
                 .chip(5, chip(5, "pin", "Bookmarks", CMD_BOOKMARKS))
                 .chip(6, chip(6, "download", "Saved", CMD_DOWNLOADS))
                 .chip(7, chip(7, "clock", "History", CMD_HISTORY)),

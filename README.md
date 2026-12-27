@@ -61,7 +61,7 @@ you fill and submit simple HTML forms.
   newest 200 pages stay in history, one per URL. Enter opens a row; in
   Bookmarks `k` removes the selected one. In History, Delete (`Fn+Bksp`)
   removes the selected row and Clear on key 4 clears the whole list after
-  confirmation. The start screen has chips for
+  confirmation. The start screen has Address on key 4, plus chips for
   Bookmarks (`5`), Saved (`6`) and History (`7`), so saved pages open
   before typing an address.
 - Open file (`o`) asks Files for a page or text file and loads it into the

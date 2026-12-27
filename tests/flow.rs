@@ -224,3 +224,14 @@ fn copies_the_page_as_plain_text() {
     assert_eq!(d.toast(), Some("Page text copied"));
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn start_address_chip_opens_the_address_dialog() {
+    let h = home("start-address-chip");
+    let mut d = Driver::new(WebReader::with_home(h.clone()));
+    d.frame();
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    d.keys("4");
+    assert_eq!(d.dialog().map(|x| x.0), Some("Address"));
+    let _ = fs::remove_dir_all(&h);
+}
