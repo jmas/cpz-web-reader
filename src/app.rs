@@ -405,6 +405,14 @@ impl WebReader {
         self.dl_list.set_len(self.downloads.len());
     }
 
+    fn back_chip(&self) -> Chip {
+        if self.article.is_some() {
+            Chip::new("file-text", "Page").runs(CMD_ARTICLE)
+        } else {
+            Chip::new("house", "Start").runs(CMD_HOME)
+        }
+    }
+
     fn article_links(&self) -> usize {
         self.article.as_ref().map_or(0, |a| a.doc.links.len())
     }
@@ -1335,9 +1343,15 @@ impl Page for WebReader {
     fn bars(&self) -> Bars {
         let chip = |_key, icon, word, cmd| Chip::new(icon, word).runs(cmd);
         match &self.view {
-            View::Start => Bars::top().chip(6, chip(6, "download", "Saved", CMD_DOWNLOADS)),
+            View::Start => Bars::top()
+                .chip(5, chip(5, "pin", "Bookmarks", CMD_BOOKMARKS))
+                .chip(6, chip(6, "download", "Saved", CMD_DOWNLOADS))
+                .chip(7, chip(7, "clock", "History", CMD_HISTORY)),
             View::Loading => Bars::top(),
-            View::Error(_) => Bars::top().chip(6, chip(6, "download", "Saved", CMD_DOWNLOADS)),
+            View::Error(_) => Bars::top()
+                .chip(5, chip(5, "pin", "Bookmarks", CMD_BOOKMARKS))
+                .chip(6, chip(6, "download", "Saved", CMD_DOWNLOADS))
+                .chip(7, chip(7, "clock", "History", CMD_HISTORY)),
             View::Article => Bars::top()
                 .chip(
                     4,
@@ -1376,30 +1390,15 @@ impl Page for WebReader {
                 .chip(6, chip(6, "download", "Saved", CMD_DOWNLOADS))
                 .chip(7, chip(7, "globe", "Address", CMD_ADDRESS)),
             View::Bookmarks => Bars::top()
-                .chip(
-                    5,
-                    Chip::new("file-text", "Page")
-                        .runs(CMD_ARTICLE)
-                        .disabled(self.article.is_none()),
-                )
+                .chip(5, self.back_chip())
                 .chip(6, chip(6, "clock", "History", CMD_HISTORY))
                 .chip(7, chip(7, "globe", "Address", CMD_ADDRESS)),
             View::History => Bars::top()
-                .chip(
-                    5,
-                    Chip::new("file-text", "Page")
-                        .runs(CMD_ARTICLE)
-                        .disabled(self.article.is_none()),
-                )
+                .chip(5, self.back_chip())
                 .chip(6, chip(6, "pin", "Bookmarks", CMD_BOOKMARKS))
                 .chip(7, chip(7, "globe", "Address", CMD_ADDRESS)),
             View::Downloads => Bars::top()
-                .chip(
-                    5,
-                    Chip::new("file-text", "Page")
-                        .runs(CMD_ARTICLE)
-                        .disabled(self.article.is_none()),
-                )
+                .chip(5, self.back_chip())
                 .chip(6, chip(6, "refresh-cw", "Reload", CMD_RELOAD))
                 .chip(7, chip(7, "globe", "Address", CMD_ADDRESS)),
         }

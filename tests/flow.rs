@@ -89,3 +89,36 @@ fn address_dialog_refuses_a_bad_address_and_keeps_typing() {
     assert!(!d.toast().is_some());
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn start_opens_bookmarks_and_history_without_a_page() {
+    let h = home("start-lists");
+    let data = h.join(".local/share/cpz-web-reader");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(
+        data.join("bookmarks.txt"),
+        "https://example.com/a\tExample A\n",
+    )
+    .unwrap();
+    fs::write(
+        data.join("history.txt"),
+        "https://example.com/b\tExample B\n",
+    )
+    .unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()));
+    d.frame();
+    assert_eq!(d.title(), "Web Reader");
+    d.keys("j");
+    d.frame();
+    assert_eq!(d.title(), "Bookmarks");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    d.keys("esc");
+    assert_eq!(d.title(), "Web Reader");
+    d.keys("h");
+    d.frame();
+    assert_eq!(d.title(), "History");
+    d.keys("esc");
+    d.keys("5");
+    assert_eq!(d.title(), "Bookmarks");
+    let _ = fs::remove_dir_all(&h);
+}

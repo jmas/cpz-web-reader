@@ -35,7 +35,9 @@ you fill and submit simple HTML forms.
 - Bookmarks (`k` adds or removes the current page, `j` opens the list) and
   browser History (`h`) are kept in `~/.local/share/cpz-web-reader/`. The
   newest 200 pages stay in history, one per URL. Enter opens a row; in
-  Bookmarks `k` removes the selected one.
+  Bookmarks `k` removes the selected one. The start screen has chips for
+  Bookmarks (`5`), Saved (`6`) and History (`7`), so saved pages open
+  before typing an address.
 - Local `.html`, `.htm`, `.xhtml`, `.md` and text files open without a
   network fetch.
 - Google Search needs JavaScript and answers with a script-only shell; the
