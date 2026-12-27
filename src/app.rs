@@ -43,6 +43,13 @@ const CMD_IMAGES: u32 = 34;
 const CMD_IMAGE_PREV: u32 = 35;
 const CMD_IMAGE_NEXT: u32 = 36;
 const CMD_IMAGE_LINK: u32 = 37;
+const CMD_ZOOM_IN: u32 = 38;
+const CMD_ZOOM_OUT: u32 = 39;
+const CMD_ZOOM_FIT: u32 = 40;
+
+/// Zoom steps relative to the fitted size.
+const ZOOMS: [f32; 4] = [1.0, 2.0, 3.0, 4.0];
+const PAN_STEP: i32 = 32;
 const CMD_SCROLL_UP: u32 = 20;
 const CMD_SCROLL_DOWN: u32 = 21;
 const CMD_PAGE_UP: u32 = 22;
@@ -167,6 +174,10 @@ pub struct WebReader {
     image_source: Option<PathBuf>,
     image_error: Option<String>,
     image_job: Option<ImageJob>,
+    image_zoom: usize,
+    image_pan: (i32, i32),
+    image_drag: Option<(i32, i32)>,
+    zoom_text: String,
 }
 
 impl WebReader {
@@ -212,6 +223,10 @@ impl WebReader {
             image_source: None,
             image_error: None,
             image_job: None,
+            image_zoom: 0,
+            image_pan: (0, 0),
+            image_drag: None,
+            zoom_text: String::new(),
         }
     }
 
@@ -521,6 +536,10 @@ impl WebReader {
         let title = img.label();
         self.image = None;
         self.image_error = None;
+        self.image_zoom = 0;
+        self.image_pan = (0, 0);
+        self.image_drag = None;
+        self.zoom_text.clear();
         self.image_title = title.clone();
         self.image_index = idx;
         self.image_job = Some(ImageJob {
@@ -863,9 +882,70 @@ impl WebReader {
         if let Some(p) = self.image_source.take() {
             let _ = fs::remove_file(p);
         }
+        if let Some(j) = self.image_job.take() {
+            let _ = fs::remove_file(j.temp);
+        }
         self.image = None;
         self.image_error = None;
+        self.image_zoom = 0;
+        self.image_pan = (0, 0);
+        self.image_drag = None;
+        self.zoom_text.clear();
         self.image_title.clear();
+    }
+
+    fn image_area(&self) -> (i32, i32) {
+        (
+            self.theme.m.width.max(1),
+            (self.theme.m.height
+                - self.theme.m.bar_h
+                - self.theme.m.hint_h
+                - self.theme.m.margin_v)
+                .max(20),
+        )
+    }
+
+    fn pan_by(&mut self, dx: i32, dy: i32) {
+        let Some(img) = &self.image else {
+            return;
+        };
+        let (aw, ah) = self.image_area();
+        let max_x = ((img.w - aw) / 2).max(0);
+        let max_y = ((img.h - ah) / 2).max(0);
+        self.image_pan.0 = (self.image_pan.0 + dx).clamp(-max_x, max_x);
+        self.image_pan.1 = (self.image_pan.1 + dy).clamp(-max_y, max_y);
+    }
+
+    fn set_zoom(&mut self, idx: usize, cx: &mut Cx) {
+        let idx = idx.min(ZOOMS.len() - 1);
+        if idx == self.image_zoom {
+            return;
+        }
+        let Some(src) = self.image_source.clone() else {
+            return;
+        };
+        let bytes = match read_capped(&src, 10 * 1024 * 1024) {
+            Ok(b) => b,
+            Err(_) => return,
+        };
+        let (aw, ah) = self.image_area();
+        let zoom = ZOOMS[idx];
+        let max_w = ((aw as f32 * zoom).round() as i32).max(1);
+        let max_h = ((ah as f32 * zoom).round() as i32).max(1);
+        match decode_image(&bytes, max_w, max_h) {
+            Ok(img) => {
+                self.image = Some(img);
+                self.image_zoom = idx;
+                self.image_error = None;
+                self.image_pan = (0, 0);
+                self.zoom_text = if idx == 0 {
+                    String::new()
+                } else {
+                    format!("{}x", zoom as i32)
+                };
+            }
+            Err(why) => cx.toast_tone(Tone::Critical, &why),
+        }
     }
 
     fn can_prev_image(&self) -> bool {
@@ -1689,7 +1769,11 @@ impl WebReader {
     fn draw_image(&self, ui: &mut Ui) {
         let area = ui.rest();
         if let Some(img) = &self.image {
-            let (x, y) = crate::images::centre(area, img);
+            let (mut x, mut y) = crate::images::centre(area, img);
+            let max_x = ((img.w - area.w) / 2).max(0);
+            let max_y = ((img.h - area.h) / 2).max(0);
+            x += self.image_pan.0.clamp(-max_x, max_x);
+            y += self.image_pan.1.clamp(-max_y, max_y);
             ui.canvas().image(x, y, img);
         } else if let Some(why) = &self.image_error {
             ui.notice(
@@ -1808,12 +1892,21 @@ impl Page for WebReader {
             | View::Form(_)
             | View::Bookmarks
             | View::History
-            | View::Images
-            | View::Image => self
+            | View::Images => self
                 .article
                 .as_ref()
                 .map(|a| a.host.as_str())
                 .filter(|h| !h.is_empty()),
+            View::Image => {
+                if !self.zoom_text.is_empty() {
+                    Some(self.zoom_text.as_str())
+                } else {
+                    self.article
+                        .as_ref()
+                        .map(|a| a.host.as_str())
+                        .filter(|h| !h.is_empty())
+                }
+            }
             _ => None,
         }
     }
@@ -2121,6 +2214,21 @@ impl Page for WebReader {
                     .keys("right")
                     .enabled(self.can_next_image()),
             );
+            c.add(
+                Command::action(CMD_ZOOM_IN, "Zoom in")
+                    .keys("2")
+                    .enabled(self.image_source.is_some() && self.image_zoom + 1 < ZOOMS.len()),
+            );
+            c.add(
+                Command::action(CMD_ZOOM_OUT, "Zoom out")
+                    .keys("1")
+                    .enabled(self.image_source.is_some() && self.image_zoom > 0),
+            );
+            c.add(
+                Command::action(CMD_ZOOM_FIT, "Fit to screen")
+                    .keys("3")
+                    .enabled(self.image_source.is_some() && self.image_zoom > 0),
+            );
         }
     }
 
@@ -2138,6 +2246,9 @@ impl Page for WebReader {
             CMD_IMAGE_PREV => self.step_image(-1, cx),
             CMD_IMAGE_NEXT => self.step_image(1, cx),
             CMD_IMAGE_LINK => self.open_image_link(cx),
+            CMD_ZOOM_IN => self.set_zoom(self.image_zoom + 1, cx),
+            CMD_ZOOM_OUT => self.set_zoom(self.image_zoom.saturating_sub(1), cx),
+            CMD_ZOOM_FIT => self.set_zoom(0, cx),
             CMD_COPY_URL => self.copy_url(cx),
             CMD_OPEN_CLIPBOARD => self.open_clipboard_url(cx),
             CMD_BACK => {
@@ -2315,6 +2426,10 @@ impl Page for WebReader {
             View::Image => match key {
                 Key::Left => self.step_image(-1, cx),
                 Key::Right => self.step_image(1, cx),
+                Key::Up => self.pan_by(0, PAN_STEP),
+                Key::Down => self.pan_by(0, -PAN_STEP),
+                Key::Char('q') => self.pan_by(PAN_STEP, 0),
+                Key::Char('e') => self.pan_by(-PAN_STEP, 0),
                 _ => {}
             },
             View::Downloads => {
@@ -2479,7 +2594,36 @@ impl Page for WebReader {
         }
     }
 
-    fn pointer(&mut self, e: &Pointer, _: &mut Cx) -> bool {
+    fn pointer(&mut self, e: &Pointer, cx: &mut Cx) -> bool {
+        if matches!(self.view, View::Image) {
+            match e.kind {
+                PointerKind::Press if self.image.is_some() => {
+                    self.image_drag = Some((e.x, e.y));
+                    return true;
+                }
+                PointerKind::Move => {
+                    if let Some((lx, ly)) = self.image_drag {
+                        self.pan_by(e.x - lx, e.y - ly);
+                        self.image_drag = Some((e.x, e.y));
+                        return true;
+                    }
+                }
+                PointerKind::Release | PointerKind::Cancel => {
+                    self.image_drag = None;
+                    return true;
+                }
+                PointerKind::Wheel(n) if n != 0 && self.image_source.is_some() => {
+                    if n > 0 {
+                        self.set_zoom(self.image_zoom.saturating_sub(1), cx);
+                    } else {
+                        self.set_zoom(self.image_zoom + 1, cx);
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+            return false;
+        }
         if matches!(self.view, View::Article)
             && let PointerKind::Wheel(n) = e.kind
         {

@@ -400,6 +400,16 @@ fn lists_and_views_an_image() {
     d.frame();
     assert_eq!(d.title(), "A picture");
     assert!(d.lint().is_empty(), "{:?}", d.lint());
+    // Zoom in, pan and fit without leaving the viewer.
+    d.keys("2");
+    d.frame();
+    assert_eq!(d.title(), "A picture");
+    d.keys("e\nq\nx\nf");
+    d.frame();
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    d.keys("3");
+    d.frame();
+    assert_eq!(d.title(), "A picture");
     // Next and previous move through the gallery.
     d.keys("right");
     d.jobs(3000);
