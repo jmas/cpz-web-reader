@@ -450,6 +450,40 @@ fn restore_card_links(md: &str, cards: &HashMap<String, CardLink>) -> String {
     out.trim().to_string()
 }
 
+/// The readable article, falling back to the page converter when Readability
+/// picks a tiny wrong block (often an author bio on a listing page).
+pub fn readable_or_fallback(html: &str, url: &str) -> (String, String) {
+    let readable = readable_markdown(html, url);
+    let suspicious = readable
+        .as_ref()
+        .is_none_or(|(_, md)| md.trim().is_empty() || md.chars().count() < 600);
+    if !suspicious {
+        return readable.unwrap_or_default();
+    }
+    let (fallback_title, fallback_md) = html_to_markdown(html, Some(url));
+    if let Some((title, md)) = readable {
+        let r_len = md.chars().count();
+        let f_len = fallback_md.chars().count();
+        if !md.trim().is_empty() && !(f_len > 1500 && f_len > r_len.saturating_mul(2)) {
+            return (title, md);
+        }
+        let title = if title.trim().is_empty() {
+            fallback_title.clone()
+        } else {
+            title
+        };
+        // Drop the fallback title heading when the top bar already names it.
+        let prefix = format!("# {}", fallback_title.trim());
+        let body = fallback_md
+            .strip_prefix(&prefix)
+            .map(|rest| rest.trim_start_matches('\n').trim_start().to_string())
+            .filter(|rest| !rest.is_empty())
+            .unwrap_or(fallback_md);
+        return (title, body);
+    }
+    (fallback_title, fallback_md)
+}
+
 /// Strips a tab title's site suffix: "Rust - Wikipedia" gives "Rust".
 fn clean_title(title: &str) -> String {
     let t = title.trim();
@@ -609,8 +643,8 @@ impl Render<'_> {
         }
         match n.tag.as_str() {
             "script" | "style" | "noscript" | "template" | "svg" | "canvas" | "form" | "input"
-            | "button" | "select" | "option" | "textarea" | "nav" | "footer" | "aside"
-            | "audio" | "source" | "track" | "map" | "object" | "embed" => {}
+            | "button" | "select" | "option" | "textarea" | "nav" | "header" | "footer"
+            | "aside" | "audio" | "source" | "track" | "map" | "object" | "embed" => {}
             "video" => {
                 let src = n
                     .src
@@ -767,8 +801,8 @@ impl Render<'_> {
                 self.block();
             }
             "table" => self.table(id),
-            "div" | "section" | "article" | "main" | "header" | "figure" | "figcaption"
-            | "details" | "summary" | "dl" | "dt" | "dd" | "address" | "fieldset" | "center" => {
+            "div" | "section" | "article" | "main" | "figure" | "figcaption" | "details"
+            | "summary" | "dl" | "dt" | "dd" | "address" | "fieldset" | "center" => {
                 self.block();
                 self.inline_children(id);
                 self.block();
@@ -1314,6 +1348,20 @@ mod tests {
             doc.media[0].link.as_deref(),
             Some("https://example.com/post1")
         );
+    }
+
+    #[test]
+    fn a_page_with_a_tiny_readability_pick_falls_back_to_the_page() {
+        let cards: String = (1..=8)
+            .map(|i| format!(r#"<div class="card"><a href="/post{i}">Story number {i} with a useful headline</a><p>Summary text for story {i} with enough words to fill the listing.</p></div>"#))
+            .collect();
+        let page = format!(
+            "<html><body><header><a href='/'>Site menu noise</a></header><main>{cards}</main></body></html>"
+        );
+        let (_, md) = readable_or_fallback(&page, "https://example.com/");
+        assert!(md.contains("Story number 1"), "{md}");
+        assert!(md.contains("Story number 8"), "{md}");
+        assert!(!md.contains("Site menu noise"), "{md}");
     }
 
     #[test]

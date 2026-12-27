@@ -2,7 +2,7 @@
 
 use crate::cache::DiskCache;
 use crate::forms::{Form, Kind as FieldKind, Method, extract_forms};
-use crate::html::{html_to_markdown, readable_markdown};
+use crate::html::{html_to_markdown, readable_or_fallback};
 use crate::images::{ImageRef, decode_image, extract_images};
 use crate::layout::{self, Layout, LinkTarget};
 use crate::markdown::{Doc, MediaKind, parse_markdown};
@@ -2239,10 +2239,7 @@ impl WebReader {
             Vec::new()
         };
         let (html_title, mut markdown) = if is_html {
-            match readable_markdown(&text, &final_url) {
-                Some((title, md)) if !md.trim().is_empty() => (title, md),
-                _ => html_to_markdown(&text, Some(&final_url)),
-            }
+            readable_or_fallback(&text, &final_url)
         } else {
             (String::new(), text)
         };

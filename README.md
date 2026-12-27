@@ -21,7 +21,8 @@ you fill and submit simple HTML forms.
   their levels, followed by paragraphs, lists, quotes, code and links.
   Markdown hard line breaks and escaped numbered list markers split
   listing pages such as Hacker News into separate rows instead of one
-  paragraph.
+  paragraph. If Readability picks only a tiny wrong block on a listing
+  page, the page converter renders the full list instead.
 - Browser-like requests: desktop User-Agent, `Accept`, `Accept-Language`,
   `Upgrade-Insecure-Requests`, `Sec-Fetch-*`, referer on links and a cookie
   jar in `~/.cache/cpz-web-reader/cookies.txt`.
