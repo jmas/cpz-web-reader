@@ -27,7 +27,8 @@ you fill and submit simple HTML forms.
   that page. Esc cancels a page load, and an error screen retries with `r`.
 - Links in the article can be clicked, or focused with Tab and opened with
   Enter; Esc clears the focus. Tab starts at the first item on the current
-  screen, or after the current scroll when none are visible. Images show
+  screen, or after the current scroll when none are visible, and does the
+  same when the focused item has scrolled away. Images show
   `[Image: alt]` and videos `[Video: title]` (or `[Image]` / `[Video]`
   without a label), highlighted like links and opened by click or Tab and
   Enter. Links lists every link. File links download

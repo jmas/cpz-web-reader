@@ -970,3 +970,41 @@ fn article_images_and_videos_open_from_their_text_placeholders() {
     assert_eq!(opened.last().unwrap().1, saved);
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn tab_resumes_from_the_scroll_when_the_focused_link_scrolls_away() {
+    let _one = ONE.lock().unwrap();
+    let h = home("tab-lost-focus");
+    let page = h.join("three.md");
+    let mut body = String::from("# Top\n\n[A](https://example.com/a)\n\n");
+    for i in 1..=12 {
+        body.push_str(&format!(
+            "Filler paragraph {i} has enough words to take one or two lines on the small panel.\n\n"
+        ));
+    }
+    body.push_str("[B](https://example.com/b)\n\n");
+    for i in 1..=12 {
+        body.push_str(&format!(
+            "More filler paragraph {i} has enough words to take one or two lines on the panel.\n\n"
+        ));
+    }
+    body.push_str("[C](https://example.com/c)\n");
+    fs::write(&page, body).unwrap();
+    let curl = h.join("fake-three-pages");
+    let script = "#!/bin/sh\nout=''\nlast=''\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = '-o' ]; then shift; out=\"$1\"; fi\n  last=\"$1\"\n  shift\ndone\ncase \"$last\" in\n  */b) title='Page B';;\n  */c) title='Page C';;\n  *) title='Page A';;\nesac\ncat > \"$out\" <<EOF\n<!doctype html><html><head><title>$title</title></head><body><article><h1>$title</h1><p>Enough readable text for the article extractor to keep this page in the test.</p></article></body></html>\nEOF\nprintf '200\\ttext/html; charset=utf-8\\t%s\\n' \"$last\"\nexit 0\n";
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.open(&[page.as_path()]);
+    d.frame();
+    // Focus A while it is on screen, then scroll to the bottom where only C is visible.
+    d.keys("tab");
+    d.frame();
+    d.keys("end");
+    d.frame();
+    d.keys("tab\nenter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Page C");
+    let _ = fs::remove_dir_all(&h);
+}

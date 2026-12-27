@@ -568,6 +568,15 @@ pub fn link_hits(lines: &[Line], first: usize, x: i32, r: Rect) -> Vec<(Rect, Li
     out
 }
 
+/// Whether `target` is drawn among the lines from `first` to `end`.
+pub fn target_on_screen(lines: &[Line], first: usize, end: usize, target: LinkTarget) -> bool {
+    lines
+        .iter()
+        .skip(first)
+        .take(end.saturating_sub(first))
+        .any(|l| l.runs.iter().any(|r| r.target == Some(target)))
+}
+
 /// Every interactive target with the line it first appears on, in reading
 /// order.
 pub fn interactive_targets(lines: &[Line]) -> Vec<(usize, LinkTarget)> {

@@ -676,7 +676,10 @@ impl WebReader {
             if targets.is_empty() {
                 return;
             }
-            let idx = match self.article_focus_link {
+            let current = self
+                .article_focus_link
+                .filter(|t| layout::target_on_screen(&lay.lines, first, end, *t));
+            let idx = match current {
                 Some(cur) => targets
                     .iter()
                     .position(|(_, t)| *t == cur)
