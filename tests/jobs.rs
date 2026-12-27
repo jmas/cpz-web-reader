@@ -1246,3 +1246,33 @@ fn history_arrows_move_selection_without_clearing() {
     assert_eq!(d.title(), "Page B");
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn language_setting_changes_the_accept_language_header() {
+    let _one = ONE.lock().unwrap();
+    let h = home("language-header");
+    let log = h.join("args.txt");
+    let curl = h.join("fake-lang-curl");
+    let script = format!(
+        "#!/bin/sh\nout=''\nlast=''\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = '-o' ]; then out=\"$a\"; fi\n  printf '%s\\n' \"$a\" >> '{log}'\n  prev=\"$a\"\n  last=\"$a\"\ndone\ncat > \"$out\" <<'EOF'\n<!doctype html><html><head><title>Language Page</title></head><body><article><h1>Language Page</h1><p>Enough readable text for the language header test page.</p></article></body></html>\nEOF\nprintf '200\\ttext/html; charset=utf-8\\thttps://example.com/lang\\n'\nexit 0\n",
+        log = log.display()
+    );
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.frame();
+    d.keys("ctrl+l");
+    assert_eq!(d.toast(), Some("Language: Ukrainian"));
+    d.keys("enter");
+    d.keys("type example.com/lang");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Language Page");
+    let args = fs::read_to_string(&log).unwrap();
+    assert!(
+        args.contains("Accept-Language: uk-UA,uk;q=0.9,en-US;q=0.8,en;q=0.7"),
+        "{args}"
+    );
+    let _ = fs::remove_dir_all(&h);
+}

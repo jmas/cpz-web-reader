@@ -21,6 +21,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const APP_ICON: &str = "globe";
 const KEY_ADDRESS: &str = "cpz-web-reader.address";
+const KEY_LANGUAGE: &str = "cpz-web-reader.language";
+const LANG_NAMES: [&str; 2] = ["English", "Ukrainian"];
+const LANG_CODES: [&str; 2] = ["en", "uk"];
+const LANG_HEADERS: [&str; 2] = [
+    "en-US,en;q=0.9,uk;q=0.8",
+    "uk-UA,uk;q=0.9,en-US;q=0.8,en;q=0.7",
+];
 const ASK_ADDRESS: u32 = 1;
 const ASK_FIELD: u32 = 2;
 const ASK_CLEAR_HISTORY: u32 = 3;
@@ -66,6 +73,7 @@ const CMD_CANCEL_DOWNLOAD: u32 = 51;
 const CMD_NEXT_LINK: u32 = 52;
 const CMD_OPEN_FOCUSED_LINK: u32 = 53;
 const CMD_COPY_TEXT: u32 = 54;
+const CMD_LANGUAGE: u32 = 55;
 
 /// Zoom steps relative to the fitted size.
 const ZOOMS: [f32; 8] = [1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0];
@@ -191,6 +199,7 @@ pub struct WebReader {
     forward: Vec<Place>,
     view_stack: Vec<View>,
     address: String,
+    language: usize,
     scroll: Cell<usize>,
     visible_h: Cell<i32>,
     layout: RefCell<Option<(i32, Layout)>>,
@@ -265,6 +274,7 @@ impl WebReader {
             forward: Vec::new(),
             view_stack: Vec::new(),
             address: String::new(),
+            language: 0,
             scroll: Cell::new(0),
             visible_h: Cell::new(120),
             layout: RefCell::new(None),
@@ -1723,6 +1733,21 @@ impl WebReader {
         }
     }
 
+    fn change_language(&mut self, step: Step, cx: &mut Cx) {
+        let n = LANG_NAMES.len();
+        let next = match step {
+            Step::Prev => (self.language + n - 1) % n,
+            Step::Next | Step::Run => (self.language + 1) % n,
+            Step::Nth(i) => i % n,
+            _ => self.language,
+        };
+        if next != self.language {
+            self.language = next;
+            cx.settings().set_str(KEY_LANGUAGE, LANG_CODES[next]);
+            cx.toast(&format!("Language: {}", LANG_NAMES[next]));
+        }
+    }
+
     fn copy_page_text(&mut self, cx: &mut Cx) {
         let Some(text) = self
             .article
@@ -1794,7 +1819,7 @@ impl WebReader {
                 accept.unwrap_or("text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
             ),
             "-H".into(),
-            "Accept-Language: en-US,en;q=0.9,uk;q=0.8".into(),
+            format!("Accept-Language: {}", LANG_HEADERS[self.language]),
             "-H".into(),
             "Upgrade-Insecure-Requests: 1".into(),
             "-H".into(),
@@ -2739,6 +2764,11 @@ impl Page for WebReader {
         if let Some(a) = cx.settings().get_str(KEY_ADDRESS) {
             self.address = a.to_string();
         }
+        if let Some(code) = cx.settings().get_str(KEY_LANGUAGE)
+            && let Some(i) = LANG_CODES.iter().position(|c| *c == code)
+        {
+            self.language = i;
+        }
         self.bookmarks = self.load_entries("bookmarks.txt");
         self.history_log = self.load_entries("history.txt");
         self.bookmarks_list.set_len(self.bookmarks.len());
@@ -2920,6 +2950,11 @@ impl Page for WebReader {
                         .as_ref()
                         .is_some_and(|a| !a.markdown.trim().is_empty()),
                 ),
+        );
+        c.add(
+            Command::choice(CMD_LANGUAGE, "Language", LANG_NAMES[self.language])
+                .options(LANG_NAMES)
+                .keys("Ctrl+l"),
         );
         c.add(
             Command::action(CMD_OPEN_CLIPBOARD, "Open clipboard URL")
@@ -3164,6 +3199,7 @@ impl Page for WebReader {
             CMD_ZOOM_FIT => self.set_zoom(0, cx),
             CMD_COPY_URL => self.copy_url(cx),
             CMD_COPY_TEXT => self.copy_page_text(cx),
+            CMD_LANGUAGE => self.change_language(_step, cx),
             CMD_OPEN_CLIPBOARD => self.open_clipboard_url(cx),
             CMD_BACK => {
                 self.go_back();
