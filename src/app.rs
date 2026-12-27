@@ -29,7 +29,9 @@ const CMD_BACK: u32 = 15;
 const CMD_FORWARD: u32 = 16;
 const CMD_HOME: u32 = 17;
 const CMD_FORMS: u32 = 18;
-const CMD_SUBMIT: u32 = 19;
+const CMD_BOOKMARK: u32 = 26;
+const CMD_BOOKMARKS: u32 = 27;
+const CMD_HISTORY: u32 = 28;
 const CMD_OPTION: u32 = 30;
 const CMD_SCROLL_UP: u32 = 20;
 const CMD_SCROLL_DOWN: u32 = 21;
@@ -58,6 +60,8 @@ enum View {
     Links,
     Forms,
     Form(usize),
+    Bookmarks,
+    History,
     Downloads,
     Error(String),
 }
@@ -68,6 +72,12 @@ struct Article {
     host: String,
     doc: Doc,
     forms: Vec<Form>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LinkEntry {
+    url: String,
+    title: String,
 }
 
 struct NavJob {
@@ -118,6 +128,10 @@ pub struct WebReader {
     field_list: List,
     editing: Option<(usize, usize)>,
     choosing: Option<(usize, usize)>,
+    bookmarks: Vec<LinkEntry>,
+    history_log: Vec<LinkEntry>,
+    bookmarks_list: List,
+    history_list: List,
 }
 
 impl WebReader {
@@ -151,6 +165,10 @@ impl WebReader {
             field_list: List::stopping(),
             editing: None,
             choosing: None,
+            bookmarks: Vec::new(),
+            history_log: Vec::new(),
+            bookmarks_list: List::stopping(),
+            history_list: List::stopping(),
         }
     }
 
@@ -166,6 +184,135 @@ impl WebReader {
 
     fn work_dir(&self) -> PathBuf {
         self.home.join(".cache/cpz-web-reader")
+    }
+
+    fn data_dir(&self) -> PathBuf {
+        self.home.join(".local/share/cpz-web-reader")
+    }
+
+    fn load_entries(&self, file: &str) -> Vec<LinkEntry> {
+        let path = self.data_dir().join(file);
+        let Ok(text) = fs::read_to_string(path) else {
+            return Vec::new();
+        };
+        text.lines()
+            .filter_map(|line| {
+                let (url, title) = line.split_once('\t')?;
+                let url = url.trim();
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    return None;
+                }
+                let title = clean_title_text(title)
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| host(url));
+                Some(LinkEntry {
+                    url: url.to_string(),
+                    title,
+                })
+            })
+            .take(500)
+            .collect()
+    }
+
+    fn save_entries(&self, file: &str, entries: &[LinkEntry]) {
+        let dir = self.data_dir();
+        if fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let mut out = String::new();
+        for e in entries {
+            let title = clean_title_text(&e.title).unwrap_or_else(|| e.url.clone());
+            out.push_str(&e.url);
+            out.push('\t');
+            out.push_str(&title);
+            out.push('\n');
+        }
+        let _ = fs::write(dir.join(file), out);
+    }
+
+    fn record_history(&mut self, title: &str, url: &str) {
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return;
+        }
+        let title = clean_title_text(title)
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| host(url));
+        self.history_log.retain(|e| e.url != url);
+        self.history_log.insert(
+            0,
+            LinkEntry {
+                url: url.to_string(),
+                title,
+            },
+        );
+        self.history_log.truncate(200);
+        self.save_entries("history.txt", &self.history_log);
+    }
+
+    fn current_bookmarked(&self) -> bool {
+        self.article
+            .as_ref()
+            .and_then(|a| a.url.as_deref())
+            .is_some_and(|u| self.bookmarks.iter().any(|b| b.url == u))
+    }
+
+    fn toggle_current_bookmark(&mut self, cx: &mut Cx) {
+        let Some((url, title)) = self
+            .article
+            .as_ref()
+            .and_then(|a| a.url.as_ref().map(|u| (u.clone(), a.title.clone())))
+        else {
+            return;
+        };
+        if let Some(pos) = self.bookmarks.iter().position(|b| b.url == url) {
+            self.bookmarks.remove(pos);
+            cx.toast("Bookmark removed");
+        } else {
+            let title = clean_title_text(&title)
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| host(&url));
+            self.bookmarks.insert(0, LinkEntry { url, title });
+            self.bookmarks.truncate(100);
+            cx.toast("Bookmark added");
+        }
+        self.save_entries("bookmarks.txt", &self.bookmarks);
+        self.bookmarks_list.set_len(self.bookmarks.len());
+    }
+
+    fn remove_selected_bookmark(&mut self, cx: &mut Cx) {
+        self.bookmarks_list.set_len(self.bookmarks.len());
+        let i = self.bookmarks_list.selected();
+        if i < self.bookmarks.len() {
+            self.bookmarks.remove(i);
+            self.save_entries("bookmarks.txt", &self.bookmarks);
+            self.bookmarks_list.set_len(self.bookmarks.len());
+            cx.toast("Bookmark removed");
+        }
+    }
+
+    fn show_bookmarks(&mut self) {
+        self.bookmarks_list.set_len(self.bookmarks.len());
+        if self.bookmarks.is_empty() {
+            self.bookmarks_list.select(0);
+        }
+        self.view = View::Bookmarks;
+    }
+
+    fn show_history(&mut self) {
+        self.history_list.set_len(self.history_log.len());
+        if self.history_log.is_empty() {
+            self.history_list.select(0);
+        }
+        self.view = View::History;
+    }
+
+    fn open_entry(&mut self, entry: LinkEntry, cx: &mut Cx) {
+        if !(entry.url.starts_with("http://") || entry.url.starts_with("https://")) {
+            cx.toast_tone(Tone::Critical, "Only web links open here.");
+            return;
+        }
+        let push_old = self.article.is_some();
+        self.begin_navigate(entry.url, push_old, false, cx);
     }
 
     fn temp_path(&self, tag: &str) -> PathBuf {
@@ -400,7 +547,13 @@ impl WebReader {
     fn has_back(&self) -> bool {
         match &self.view {
             View::Article => !self.history.is_empty(),
-            View::Links | View::Forms | View::Form(_) | View::Downloads | View::Error(_) => true,
+            View::Links
+            | View::Forms
+            | View::Form(_)
+            | View::Bookmarks
+            | View::History
+            | View::Downloads
+            | View::Error(_) => true,
             _ => false,
         }
     }
@@ -433,6 +586,14 @@ impl WebReader {
             }
             View::Form(_) => {
                 self.view = View::Forms;
+                true
+            }
+            View::Bookmarks | View::History => {
+                self.view = if self.article.is_some() {
+                    View::Article
+                } else {
+                    View::Start
+                };
                 true
             }
             View::Downloads => {
@@ -799,6 +960,16 @@ impl WebReader {
         let _ = fs::remove_file(&j.temp);
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let is_html = ctype.contains("html") || html_like;
+        if is_html && google_needs_js(&text, &final_url) {
+            let why = "Google Search needs JavaScript. Try Bing or DuckDuckGo.";
+            if self.article.is_some() {
+                self.view = View::Article;
+                cx.toast_tone(Tone::Critical, why);
+            } else {
+                self.view = View::Error(why.into());
+            }
+            return;
+        }
         let forms = if is_html {
             extract_forms(&text, Some(&final_url))
         } else {
@@ -869,7 +1040,7 @@ impl WebReader {
         let title = doc.title.clone().unwrap_or_else(|| final_url.clone());
         let article = Article {
             url: Some(final_url.clone()),
-            title,
+            title: title.clone(),
             host: host_name,
             doc,
             forms,
@@ -882,6 +1053,7 @@ impl WebReader {
         if !j.reload {
             self.forward.clear();
         }
+        self.record_history(&title, &final_url);
         self.set_article(article);
         self.address = final_url;
         self.ensure_layout();
@@ -995,6 +1167,36 @@ impl WebReader {
         ui.list(&self.field_list, &rows);
     }
 
+    fn draw_bookmarks(&self, ui: &mut Ui) {
+        if self.bookmarks.is_empty() {
+            ui.message("pin", "No bookmarks yet.");
+            return;
+        }
+        let hosts: Vec<String> = self.bookmarks.iter().map(|b| host(&b.url)).collect();
+        let rows: Vec<Row> = self
+            .bookmarks
+            .iter()
+            .zip(&hosts)
+            .map(|(b, h)| Row::link(&b.title).value(h).icon("pin"))
+            .collect();
+        ui.list(&self.bookmarks_list, &rows);
+    }
+
+    fn draw_history(&self, ui: &mut Ui) {
+        if self.history_log.is_empty() {
+            ui.message("clock", "No history yet.");
+            return;
+        }
+        let hosts: Vec<String> = self.history_log.iter().map(|e| host(&e.url)).collect();
+        let rows: Vec<Row> = self
+            .history_log
+            .iter()
+            .zip(&hosts)
+            .map(|(e, h)| Row::link(&e.title).value(h).icon("clock"))
+            .collect();
+        ui.list(&self.history_list, &rows);
+    }
+
     fn draw_downloads(&self, ui: &mut Ui) {
         if let Some(dl) = &self.dl_job {
             ui.progress(&format!("Saving {}", dl.name), None, 0);
@@ -1062,6 +1264,8 @@ impl Page for WebReader {
             View::Links => "Links",
             View::Forms => "Forms",
             View::Form(i) => self.form_title(*i),
+            View::Bookmarks => "Bookmarks",
+            View::History => "History",
             View::Downloads => "Downloads",
             View::Error(_) => "Couldn't open",
         }
@@ -1072,6 +1276,8 @@ impl Page for WebReader {
             View::Links => "link",
             View::Forms => "list",
             View::Form(_) => "pencil",
+            View::Bookmarks => "pin",
+            View::History => "clock",
             View::Downloads => "download",
             _ => APP_ICON,
         }
@@ -1079,7 +1285,12 @@ impl Page for WebReader {
 
     fn context(&self) -> Option<&str> {
         match self.view {
-            View::Article | View::Links | View::Forms | View::Form(_) => self
+            View::Article
+            | View::Links
+            | View::Forms
+            | View::Form(_)
+            | View::Bookmarks
+            | View::History => self
                 .article
                 .as_ref()
                 .map(|a| a.host.as_str())
@@ -1114,6 +1325,10 @@ impl Page for WebReader {
         if let Some(a) = cx.settings().get_str(KEY_ADDRESS) {
             self.address = a.to_string();
         }
+        self.bookmarks = self.load_entries("bookmarks.txt");
+        self.history_log = self.load_entries("history.txt");
+        self.bookmarks_list.set_len(self.bookmarks.len());
+        self.history_list.set_len(self.history_log.len());
         self.reload_downloads();
     }
 
@@ -1125,6 +1340,12 @@ impl Page for WebReader {
             View::Error(_) => Bars::top().chip(6, chip(6, "download", "Saved", CMD_DOWNLOADS)),
             View::Article => Bars::top()
                 .chip(
+                    4,
+                    Chip::new("list", "Forms")
+                        .runs(CMD_FORMS)
+                        .disabled(self.article_forms() == 0),
+                )
+                .chip(
                     5,
                     Chip::new("link", "Links")
                         .runs(CMD_LINKS)
@@ -1135,7 +1356,7 @@ impl Page for WebReader {
             View::Links => Bars::top()
                 .chip(
                     5,
-                    Chip::new("file-text", "Article")
+                    Chip::new("file-text", "Page")
                         .runs(CMD_ARTICLE)
                         .disabled(self.article.is_none()),
                 )
@@ -1144,7 +1365,7 @@ impl Page for WebReader {
             View::Forms => Bars::top()
                 .chip(
                     5,
-                    Chip::new("file-text", "Article")
+                    Chip::new("file-text", "Page")
                         .runs(CMD_ARTICLE)
                         .disabled(self.article.is_none()),
                 )
@@ -1154,10 +1375,28 @@ impl Page for WebReader {
                 .chip(5, Chip::new("list", "Forms").runs(CMD_FORMS))
                 .chip(6, chip(6, "download", "Saved", CMD_DOWNLOADS))
                 .chip(7, chip(7, "globe", "Address", CMD_ADDRESS)),
+            View::Bookmarks => Bars::top()
+                .chip(
+                    5,
+                    Chip::new("file-text", "Page")
+                        .runs(CMD_ARTICLE)
+                        .disabled(self.article.is_none()),
+                )
+                .chip(6, chip(6, "clock", "History", CMD_HISTORY))
+                .chip(7, chip(7, "globe", "Address", CMD_ADDRESS)),
+            View::History => Bars::top()
+                .chip(
+                    5,
+                    Chip::new("file-text", "Page")
+                        .runs(CMD_ARTICLE)
+                        .disabled(self.article.is_none()),
+                )
+                .chip(6, chip(6, "pin", "Bookmarks", CMD_BOOKMARKS))
+                .chip(7, chip(7, "globe", "Address", CMD_ADDRESS)),
             View::Downloads => Bars::top()
                 .chip(
                     5,
-                    Chip::new("file-text", "Article")
+                    Chip::new("file-text", "Page")
                         .runs(CMD_ARTICLE)
                         .disabled(self.article.is_none()),
                 )
@@ -1220,21 +1459,31 @@ impl Page for WebReader {
                 .opens()
                 .enabled(self.article_links() > 0),
         );
-        c.add(
-            Command::action(CMD_ARTICLE, "Article")
-                .keys("p")
-                .opens()
-                .enabled(self.article.is_some()),
-        );
+        c.add(Command::action(CMD_ARTICLE, "Article").keys_only());
         c.add(
             Command::action(CMD_FORMS, "Forms")
                 .keys("m")
                 .opens()
                 .enabled(self.article_forms() > 0 && !matches!(self.view, View::Forms)),
         );
+        let bookmark_label = if matches!(self.view, View::Bookmarks) || self.current_bookmarked() {
+            "Remove bookmark"
+        } else {
+            "Bookmark"
+        };
+        let can_bookmark = matches!(self.view, View::Bookmarks)
+            || self.article.as_ref().is_some_and(|a| a.url.is_some());
         c.add(
-            Command::action(CMD_SUBMIT, "Submit form").enabled(matches!(self.view, View::Form(_))),
+            Command::action(CMD_BOOKMARK, bookmark_label)
+                .keys("k")
+                .enabled(can_bookmark),
         );
+        c.add(
+            Command::action(CMD_BOOKMARKS, "Bookmarks")
+                .keys("j")
+                .opens(),
+        );
+        c.add(Command::action(CMD_HISTORY, "History").keys("h").opens());
         if let View::Article = self.view {
             c.add(
                 Command::action(CMD_SCROLL_UP, "Scroll up")
@@ -1286,11 +1535,15 @@ impl Page for WebReader {
                 }
             }
             CMD_FORMS => self.show_forms(),
-            CMD_SUBMIT => {
-                if let View::Form(i) = self.view {
-                    self.submit_form(i, cx);
+            CMD_BOOKMARK => {
+                if matches!(self.view, View::Bookmarks) {
+                    self.remove_selected_bookmark(cx);
+                } else {
+                    self.toggle_current_bookmark(cx);
                 }
             }
+            CMD_BOOKMARKS => self.show_bookmarks(),
+            CMD_HISTORY => self.show_history(),
             CMD_OPTION => {
                 if let Step::Nth(n) = _step
                     && let Some((form, fi)) = self.choosing.take()
@@ -1415,6 +1668,22 @@ impl Page for WebReader {
                     self.edit_field_row(fi, i, cx);
                 }
             }
+            View::Bookmarks => {
+                self.bookmarks_list.set_len(self.bookmarks.len());
+                if let Some(Action::Open(i)) = self.bookmarks_list.key(key)
+                    && let Some(entry) = self.bookmarks.get(i).cloned()
+                {
+                    self.open_entry(entry, cx);
+                }
+            }
+            View::History => {
+                self.history_list.set_len(self.history_log.len());
+                if let Some(Action::Open(i)) = self.history_list.key(key)
+                    && let Some(entry) = self.history_log.get(i).cloned()
+                {
+                    self.open_entry(entry, cx);
+                }
+            }
             View::Downloads => {
                 self.dl_list.set_len(self.downloads.len());
                 if let Some(Action::Open(i)) = self.dl_list.key(key) {
@@ -1439,7 +1708,13 @@ impl Page for WebReader {
                 }
                 false
             }
-            View::Links | View::Forms | View::Form(_) | View::Downloads | View::Error(_) => {
+            View::Links
+            | View::Forms
+            | View::Form(_)
+            | View::Bookmarks
+            | View::History
+            | View::Downloads
+            | View::Error(_) => {
                 self.go_back();
                 false
             }
@@ -1473,6 +1748,8 @@ impl Page for WebReader {
             View::Links => self.draw_links(ui),
             View::Forms => self.draw_forms(ui),
             View::Form(i) => self.draw_form(*i, ui),
+            View::Bookmarks => self.draw_bookmarks(ui),
+            View::History => self.draw_history(ui),
             View::Downloads => self.draw_downloads(ui),
             View::Error(why) => {
                 ui.notice(
@@ -1554,6 +1831,19 @@ impl Page for WebReader {
             let _ = fs::remove_file(j.temp);
         }
     }
+}
+
+fn clean_title_text(s: &str) -> Option<String> {
+    let t = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if t.is_empty() { None } else { Some(t) }
+}
+
+/// Google Search answers non-JavaScript clients with a shell that never
+/// shows results; say so instead of rendering its empty page.
+fn google_needs_js(html: &str, url: &str) -> bool {
+    let h = host(url);
+    (h == "google.com" || h.ends_with(".google.com"))
+        && (html.contains("enablejs") || html.contains("httpservice/retry/enablejs"))
 }
 
 fn origin_of(url: &str) -> Option<String> {

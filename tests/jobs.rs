@@ -240,3 +240,56 @@ fn fills_and_submits_a_form() {
     assert_eq!(d.title(), "Search Page");
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn bookmarks_and_history_survive_restart() {
+    let _one = ONE.lock().unwrap();
+    let h = home("saved");
+    let curl = fake_page_curl(
+        &h,
+        "<!doctype html><html><head><title>Saved Page</title></head><body><article><h1>Saved Page</h1><p>Enough text for the article reader to keep this page in history and bookmarks.</p></article></body></html>",
+        "text/html; charset=utf-8",
+        "https://example.com/saved",
+    );
+    {
+        let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+        d.frame();
+        d.keys("enter");
+        d.keys("type example.com/saved");
+        d.keys("enter");
+        d.jobs(3000);
+        d.frame();
+        assert_eq!(d.title(), "Saved Page");
+        d.keys("k");
+        assert_eq!(d.toast(), Some("Bookmark added"));
+        d.keys("j");
+        d.frame();
+        assert_eq!(d.title(), "Bookmarks");
+        assert!(d.lint().is_empty(), "{:?}", d.lint());
+        d.keys("esc");
+        assert_eq!(d.title(), "Saved Page");
+        d.keys("h");
+        d.frame();
+        assert_eq!(d.title(), "History");
+        assert!(d.lint().is_empty(), "{:?}", d.lint());
+    }
+    // A fresh run loads both lists from the app's data folder.
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.frame();
+    d.keys("j");
+    d.frame();
+    assert_eq!(d.title(), "Bookmarks");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Saved Page");
+    d.keys("h");
+    d.frame();
+    assert_eq!(d.title(), "History");
+    // Removing the only bookmark empties the list.
+    d.keys("esc");
+    d.keys("j");
+    d.keys("k");
+    assert_eq!(d.toast(), Some("Bookmark removed"));
+    let _ = fs::remove_dir_all(&h);
+}

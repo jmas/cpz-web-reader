@@ -45,11 +45,25 @@ fn each_scene(mut each: impl FnMut(&str, &mut Driver)) {
         ("06-menu", "8", 100),
         ("07-forms", "m", 100),
         ("08-form", "m\nenter", 100),
+        ("09-bookmarks", "j", 100),
+        ("10-history", "h", 100),
     ];
     for &(name, keys, wait_ms) in scenes {
         let h = setup(name);
         let mut d = Driver::new(WebReader::with_home(h.clone()));
         if name != "01-start" {
+            let data = h.join(".local/share/cpz-web-reader");
+            fs::create_dir_all(&data).unwrap();
+            fs::write(
+        data.join("bookmarks.txt"),
+        "https://en.wikipedia.org/wiki/Rust_(programming_language)\tRust (programming language)\nhttps://example.com/field-notes\tField Notes\n",
+    )
+    .unwrap();
+            fs::write(
+        data.join("history.txt"),
+        "https://en.wikipedia.org/wiki/Rust_(programming_language)\tRust (programming language)\nhttps://example.com/more.html\tMore notes\nhttps://example.com/field-notes\tField Notes\n",
+    )
+    .unwrap();
             let page = h.join("page.html");
             d.open(&[page.as_path()]);
             d.frame();
@@ -89,6 +103,18 @@ fn setup(name: &str) -> PathBuf {
         f.set_len(*bytes).unwrap();
         let _ = f.set_modified(now - Duration::from_secs((i as u64 + 1) * 3600));
     }
+    let data = h.join(".local/share/cpz-web-reader");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(
+        data.join("bookmarks.txt"),
+        "https://en.wikipedia.org/wiki/Rust_(programming_language)\tRust (programming language)\nhttps://example.com/field-notes\tField Notes\n",
+    )
+    .unwrap();
+    fs::write(
+        data.join("history.txt"),
+        "https://en.wikipedia.org/wiki/Rust_(programming_language)\tRust (programming language)\nhttps://example.com/more.html\tMore notes\nhttps://example.com/field-notes\tField Notes\n",
+    )
+    .unwrap();
     let page = h.join("page.html");
     fs::write(
         &page,

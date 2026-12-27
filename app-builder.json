@@ -6,7 +6,7 @@
   "description": "Web pages as clean text for the CardputerZero",
   "store": {
     "summary": "Read web pages as clean text on your CardputerZero.",
-    "description": "Web Reader reads web pages as clean text on the CardputerZero panel. Enter an address and it fetches the page, extracts the main article with Firefox Readability on the device, and renders its title, headings, paragraphs, lists, quotes, code and links. Browse with Back and Forward history, a Links list, and a Forms list for filling and submitting simple HTML forms. Links to files are saved in Downloads, where they can be opened in the app for their type.\n\nIt uses a desktop browser User-Agent and normal browser headers, keeps cookies for the session, and needs the network permission. Pages that require JavaScript may not open. Submitting forms supports GET and POST forms without file uploads.",
+    "description": "Web Reader reads web pages as clean text on the CardputerZero panel. Enter an address and it fetches the page, extracts the main article with Firefox Readability on the device, and renders its title, headings, paragraphs, lists, quotes, code and links. Browse with Back and Forward history, a Links list, and a Forms list for filling and submitting simple HTML forms. Links to files are saved in Downloads, where they can be opened in the app for their type. Bookmarks and browser history are kept between runs.\n\nIt uses a desktop browser User-Agent and normal browser headers, keeps cookies for the session, and needs the network permission. Pages that require JavaScript may not open. Submitting forms supports GET and POST forms without file uploads.",
     "categories": [
       "Other"
     ],

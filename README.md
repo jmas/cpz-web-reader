@@ -26,13 +26,21 @@ you fill and submit simple HTML forms.
 - Links lists every link. File links download to `~/Downloads`; binary
   responses to page links are saved there too. Downloads lists the folder,
   newest first, and Enter opens a file in its app.
-- Forms lists every HTML form. Text, password and textarea fields open a
-  dialog; checkboxes toggle; selects and radio groups open a picker; hidden
-  fields are kept; the last row submits the form (GET in the query, POST as
+- Forms lists every HTML form and is on the article's main bar on key 4.
+  Text, password and textarea fields open a dialog; checkboxes toggle;
+  selects and radio groups open a picker; hidden fields are kept; the last
+  row submits the form (GET in the query, POST as
   `application/x-www-form-urlencoded` through curl's stdin). File uploads
   and JavaScript submissions are not supported.
+- Bookmarks (`k` adds or removes the current page, `j` opens the list) and
+  browser History (`h`) are kept in `~/.local/share/cpz-web-reader/`. The
+  newest 200 pages stay in history, one per URL. Enter opens a row; in
+  Bookmarks `k` removes the selected one.
 - Local `.html`, `.htm`, `.xhtml`, `.md` and text files open without a
   network fetch.
+- Google Search needs JavaScript and answers with a script-only shell; the
+  app says so and suggests Bing or DuckDuckGo instead of showing an empty
+  page.
 
 ## Keys
 
@@ -44,8 +52,9 @@ you fill and submit simple HTML forms.
 | Fn+L, Fn+M | A screen up or down |
 | Fn+K, Fn+N | Top or bottom of the article |
 | Esc | Back to the article, the previous page, or the start screen |
-| 5, 6, 7 | Links or Article, Saved or Reload, Address |
-| 8 | Menu: Open address, Back, Forward, Reload, Start page, Downloads, Links, Article, Forms, Submit form |
+| 4 | Forms on an article |
+| 5, 6, 7 | Links or Page, Saved or Reload, Address |
+| 8 | Menu: Open address, Back, Forward, Reload, Start page, Bookmark, Bookmarks, History, Downloads, Links, Forms |
 
 ## Build
 
