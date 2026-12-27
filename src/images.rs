@@ -1,0 +1,275 @@
+//! Images on a page: which ones it has, and decoding them for the panel.
+
+use crate::url::resolve_url;
+use dom_smoothie::dom_query::Document;
+use gh0st_app::gfx::Image;
+use gh0st_app::gfx::color::rgb;
+use gh0st_app::gfx::geom::Rect;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImageRef {
+    pub url: String,
+    pub alt: String,
+}
+
+impl ImageRef {
+    pub fn label(&self) -> String {
+        if !self.alt.trim().is_empty() {
+            return self.alt.trim().to_string();
+        }
+        let path = self.url.split(['?', '#']).next().unwrap_or(&self.url);
+        path.rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Image")
+            .to_string()
+    }
+}
+
+/// Reads the page's `<img>` elements, resolving relative URLs.
+pub fn extract_images(html: &str, base: Option<&str>) -> Vec<ImageRef> {
+    let doc = Document::from(html.to_string());
+    // Drop chrome so its icons and logos do not fill the image list.
+    doc.select(
+        "script, style, noscript, template, svg, canvas, iframe, form, button, input, select, textarea, nav, footer, aside",
+    )
+    .remove();
+    let mut out: Vec<ImageRef> = Vec::new();
+    for node in doc.select("img").nodes() {
+        let src = ["src", "data-src", "data-original"]
+            .iter()
+            .find_map(|a| node.attr(a))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        if src.is_empty()
+            || src.starts_with("data:")
+            || src.starts_with("blob:")
+            || src.starts_with("javascript:")
+        {
+            continue;
+        }
+        let url = if let Some(b) = base {
+            match resolve_url(b, &src) {
+                Some(u) => u,
+                None => continue,
+            }
+        } else if src.starts_with("http://") || src.starts_with("https://") {
+            src.clone()
+        } else {
+            continue;
+        };
+        let lower = url.to_ascii_lowercase();
+        if lower.ends_with(".svg") || lower.ends_with(".ico") {
+            continue;
+        }
+        let small = ["width", "height"].iter().all(|a| {
+            node.attr(a)
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .is_some_and(|n| n > 0 && n <= 32)
+        });
+        if small {
+            continue;
+        }
+        let alt = node
+            .attr("alt")
+            .or_else(|| node.attr("title"))
+            .or_else(|| node.attr("aria-label"))
+            .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+            .unwrap_or_default();
+        if out.iter().any(|i| i.url == url) {
+            continue;
+        }
+        out.push(ImageRef { url, alt });
+        if out.len() >= 40 {
+            break;
+        }
+    }
+    out
+}
+
+/// Decodes a PNG or JPEG into an RGB565 image that fits `max_w` x `max_h`.
+pub fn decode_image(bytes: &[u8], max_w: i32, max_h: i32) -> Result<Image, String> {
+    if max_w <= 0 || max_h <= 0 {
+        return Err("no room for the image".into());
+    }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        decode_png(bytes, max_w, max_h)
+    } else if bytes.starts_with(&[0xff, 0xd8]) {
+        decode_jpeg(bytes, max_w, max_h)
+    } else {
+        Err("This image format isn't supported yet.".into())
+    }
+}
+
+fn fit_dims(w: u32, h: u32, max_w: i32, max_h: i32) -> (u32, u32) {
+    let w = w.max(1);
+    let h = h.max(1);
+    let scale = (max_w as f64 / w as f64)
+        .min(max_h as f64 / h as f64)
+        .min(1.0);
+    let tw = ((w as f64 * scale).round() as u32).clamp(1, max_w as u32);
+    let th = ((h as f64 * scale).round() as u32).clamp(1, max_h as u32);
+    (tw, th)
+}
+
+fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 24 || bytes.get(12..16)? != b"IHDR" {
+        return None;
+    }
+    let w = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
+    let h = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
+    Some((w, h))
+}
+
+fn decode_png(bytes: &[u8], max_w: i32, max_h: i32) -> Result<Image, String> {
+    let (w, h) = png_size(bytes).ok_or("not a PNG")?;
+    if w == 0 || h == 0 || w as u64 * h as u64 > 2048 * 2048 {
+        return Err("The image is too large.".into());
+    }
+    let (tw, th) = fit_dims(w, h, max_w, max_h);
+    // Image::from_png fits the longer side to a square size; choosing the
+    // fitted longer side gives the exact box fit for this aspect ratio.
+    let size = tw.max(th);
+    let img = Image::from_png(bytes, size)?;
+    if img.w <= max_w && img.h <= max_h {
+        Ok(img)
+    } else {
+        Err("The image did not fit.".into())
+    }
+}
+
+fn decode_jpeg(bytes: &[u8], max_w: i32, max_h: i32) -> Result<Image, String> {
+    use jpeg_decoder::{Decoder, PixelFormat};
+    let mut dec = Decoder::new(std::io::Cursor::new(bytes));
+    dec.set_max_decoding_buffer_size(64 * 1024 * 1024);
+    dec.read_info().map_err(|_| "Couldn't decode the JPEG.")?;
+    let info = dec.info().ok_or("No JPEG header.")?;
+    let (w, h) = (info.width as u32, info.height as u32);
+    if w == 0 || h == 0 || w as u64 * h as u64 > 40_000_000 {
+        return Err("The image is too large.".into());
+    }
+    let (tw, th) = fit_dims(w, h, max_w, max_h);
+    if tw < w || th < h {
+        let _ = dec.scale(tw as u16, th as u16);
+    }
+    let data = dec.decode().map_err(|_| "Couldn't decode the JPEG.")?;
+    let info = dec.info().ok_or("No JPEG image.")?;
+    let (sw, sh) = (info.width as usize, info.height as usize);
+    let expected = sw.saturating_mul(sh);
+    let mut pixels: Vec<[u8; 3]> = Vec::with_capacity(expected);
+    match info.pixel_format {
+        PixelFormat::RGB24 => {
+            if data.len() < expected * 3 {
+                return Err("Short JPEG frame.".into());
+            }
+            pixels.extend(data.as_chunks::<3>().0.iter().map(|p| [p[0], p[1], p[2]]));
+        }
+        PixelFormat::L8 => {
+            if data.len() < expected {
+                return Err("Short JPEG frame.".into());
+            }
+            pixels.extend(data.iter().take(expected).map(|&g| [g, g, g]));
+        }
+        PixelFormat::L16 => {
+            if data.len() < expected * 2 {
+                return Err("Short JPEG frame.".into());
+            }
+            pixels.extend(
+                data.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .take(expected)
+                    .map(|p| [p[0], p[0], p[0]]),
+            );
+        }
+        PixelFormat::CMYK32 => {
+            if data.len() < expected * 4 {
+                return Err("Short JPEG frame.".into());
+            }
+            pixels.extend(data.as_chunks::<4>().0.iter().take(expected).map(|p| {
+                let k = p[3] as u32;
+                let ch = |c: u8| (((255 - c as u32) * (255 - k)) / 255) as u8;
+                [ch(p[0]), ch(p[1]), ch(p[2])]
+            }));
+        }
+    }
+    if pixels.len() < sw * sh {
+        return Err("Short JPEG frame.".into());
+    }
+    Ok(scale_rgb(&pixels, sw, sh, tw as usize, th as usize))
+}
+
+fn scale_rgb(src: &[[u8; 3]], sw: usize, sh: usize, tw: usize, th: usize) -> Image {
+    let mut px = Vec::with_capacity(tw * th);
+    for ty in 0..th {
+        let y0 = ty * sh / th;
+        let y1 = (((ty + 1) * sh / th).max(y0 + 1)).min(sh);
+        for tx in 0..tw {
+            let x0 = tx * sw / tw;
+            let x1 = (((tx + 1) * sw / tw).max(x0 + 1)).min(sw);
+            let mut acc = [0u32; 3];
+            let mut n = 0u32;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    if let Some(p) = src.get(y * sw + x) {
+                        acc[0] += p[0] as u32;
+                        acc[1] += p[1] as u32;
+                        acc[2] += p[2] as u32;
+                        n += 1;
+                    }
+                }
+            }
+            let d = n.max(1);
+            px.push(rgb(
+                (acc[0] / d) as u8,
+                (acc[1] / d) as u8,
+                (acc[2] / d) as u8,
+            ));
+        }
+    }
+    Image {
+        w: tw as i32,
+        h: th as i32,
+        px,
+        alpha: vec![255; tw * th],
+    }
+}
+
+/// Where to centre `img` inside `area`.
+pub fn centre(area: Rect, img: &Image) -> (i32, i32) {
+    (area.x + (area.w - img.w) / 2, area.y + (area.h - img.h) / 2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_http_images_and_skips_icons() {
+        let html = r#"<html><body><article>
+            <img src="data:image/png;base64,aaa" alt="inline">
+            <img src="logo.png" width="24" height="24" alt="tiny">
+            <img src="/img/photo.jpg" alt="A photo">
+            <img src="images/chart.png">
+            <img src="/img/photo.jpg" alt="duplicate">
+            <img src="/icon.svg" alt="vector">
+            </article><nav><img src="/nav.png" alt="nav"></nav></body></html>"#;
+        let imgs = extract_images(html, Some("https://example.com/page"));
+        assert_eq!(imgs.len(), 2, "{imgs:?}");
+        assert_eq!(imgs[0].url, "https://example.com/img/photo.jpg");
+        assert_eq!(imgs[0].label(), "A photo");
+        assert_eq!(imgs[1].url, "https://example.com/images/chart.png");
+        assert_eq!(imgs[1].label(), "chart.png");
+    }
+
+    #[test]
+    fn decodes_the_app_icon_as_png_and_fits_the_box() {
+        let bytes = include_bytes!("../icon.png");
+        let img = decode_image(bytes, 80, 50).unwrap();
+        assert!(img.w <= 80 && img.h <= 50 && img.w > 0 && img.h > 0);
+        let img = decode_image(bytes, 300, 300).unwrap();
+        assert_eq!(img.w, img.h);
+        assert!(img.w > 0 && img.w <= 300);
+        assert!(decode_image(b"not an image", 80, 50).is_err());
+    }
+}

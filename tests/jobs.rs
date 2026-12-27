@@ -362,3 +362,43 @@ fn copies_the_url_and_opens_the_clipboard_url() {
     assert_eq!(d.toast(), Some("The clipboard has no web address."));
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn lists_and_views_an_image() {
+    let _one = ONE.lock().unwrap();
+    let h = home("images");
+    let page = h.join("pics.html");
+    fs::write(
+        &page,
+        r#"<!doctype html><html><head><title>Pics</title></head><body><article>
+        <h1>Pics</h1>
+        <p>Some text around the picture so this page is readable by the extractor.</p>
+        <img src="https://example.com/pic.png" alt="A picture">
+        </article></body></html>"#,
+    )
+    .unwrap();
+    let icon = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("icon.png");
+    let curl = h.join("fake-image-curl");
+    let script = format!(
+        "#!/bin/sh\nout=''\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = '-o' ]; then shift; out=\"$1\"; fi\n  shift\ndone\ncp '{}' \"$out\"\nexit 0\n",
+        icon.display()
+    );
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.open(&[page.as_path()]);
+    d.frame();
+    assert_eq!(d.title(), "Pics");
+    d.keys("i");
+    d.frame();
+    assert_eq!(d.title(), "Images");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "A picture");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    d.keys("esc");
+    assert_eq!(d.title(), "Images");
+    let _ = fs::remove_dir_all(&h);
+}

@@ -7,6 +7,7 @@
 pub mod app;
 pub mod forms;
 pub mod html;
+pub mod images;
 pub mod layout;
 pub mod markdown;
 pub mod url;

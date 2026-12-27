@@ -2,12 +2,13 @@
 
 use crate::forms::{Form, Kind as FieldKind, Method, extract_forms};
 use crate::html::{html_to_markdown, readable_markdown};
+use crate::images::{ImageRef, decode_image, extract_images};
 use crate::layout::{self, Layout};
 use crate::markdown::{Doc, parse_markdown};
 use crate::url::{download_name, host, is_file_link, normalize_input};
 use gh0st_app::codes;
-use gh0st_app::gfx::Rect;
 use gh0st_app::gfx::theme::Theme;
+use gh0st_app::gfx::{Image, Rect};
 use gh0st_app::prelude::*;
 use gh0st_app::{Pick, PickSpec};
 use std::cell::{Cell, RefCell};
@@ -38,6 +39,7 @@ const CMD_OPTION: u32 = 30;
 const CMD_SAVE_PAGE: u32 = 31;
 const CMD_COPY_URL: u32 = 32;
 const CMD_OPEN_CLIPBOARD: u32 = 33;
+const CMD_IMAGES: u32 = 34;
 const CMD_SCROLL_UP: u32 = 20;
 const CMD_SCROLL_DOWN: u32 = 21;
 const CMD_PAGE_UP: u32 = 22;
@@ -67,6 +69,8 @@ enum View {
     Form(usize),
     Bookmarks,
     History,
+    Images,
+    Image,
     Downloads,
     Error(String),
 }
@@ -78,6 +82,7 @@ struct Article {
     markdown: String,
     doc: Doc,
     forms: Vec<Form>,
+    images: Vec<ImageRef>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +112,12 @@ struct DownloadJob {
     name: String,
     temp: PathBuf,
     lines: Vec<String>,
+}
+
+struct ImageJob {
+    id: Job,
+    title: String,
+    temp: PathBuf,
 }
 
 #[derive(Clone, Debug)]
@@ -145,6 +156,10 @@ pub struct WebReader {
     bookmarks_list: List,
     history_list: List,
     picking: Option<(Pick, PickAction)>,
+    images_list: List,
+    image: Option<Image>,
+    image_title: String,
+    image_job: Option<ImageJob>,
 }
 
 impl WebReader {
@@ -183,6 +198,10 @@ impl WebReader {
             bookmarks_list: List::stopping(),
             history_list: List::stopping(),
             picking: None,
+            images_list: List::stopping(),
+            image: None,
+            image_title: String::new(),
+            image_job: None,
         }
     }
 
@@ -435,6 +454,99 @@ impl WebReader {
         self.article.as_ref().map_or(0, |a| a.forms.len())
     }
 
+    fn article_images(&self) -> usize {
+        self.article.as_ref().map_or(0, |a| a.images.len())
+    }
+
+    fn show_images(&mut self) {
+        if self.article_images() == 0 {
+            return;
+        }
+        self.images_list.select(0);
+        self.images_list.set_len(self.article_images());
+        self.view = View::Images;
+    }
+
+    fn start_image(&mut self, idx: usize, cx: &mut Cx) {
+        if self.image_job.is_some() {
+            cx.toast("Still loading the image");
+            return;
+        }
+        let Some(img) = self
+            .article
+            .as_ref()
+            .and_then(|a| a.images.get(idx))
+            .cloned()
+        else {
+            return;
+        };
+        let work = self.work_dir();
+        if let Err(e) = fs::create_dir_all(&work) {
+            cx.toast_tone(Tone::Critical, &format!("Couldn't prepare the image: {e}"));
+            return;
+        }
+        let temp = self.temp_path("img");
+        let temp_s = temp.to_string_lossy().into_owned();
+        let referer = self.article.as_ref().and_then(|a| a.url.clone());
+        let mut args = self.request_args(
+            referer.as_deref(),
+            false,
+            Some("image/avif,image/webp,image/png,image/jpeg,image/*;q=0.9,*/*;q=0.8"),
+        );
+        args.extend([
+            "--max-time".into(),
+            "30".into(),
+            "--max-filesize".into(),
+            "10485760".into(),
+            "-o".into(),
+            temp_s,
+            "--".into(),
+            img.url.clone(),
+        ]);
+        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        let job = cx.spawn(&argv);
+        let title = img.label();
+        self.image = None;
+        self.image_title = title.clone();
+        self.image_job = Some(ImageJob {
+            id: job,
+            title,
+            temp,
+        });
+        self.view = View::Image;
+    }
+
+    fn finish_image(&mut self, j: ImageJob, code: Option<i32>, cx: &mut Cx) {
+        if code != Some(0) {
+            let _ = fs::remove_file(&j.temp);
+            cx.toast_tone(Tone::Critical, "Couldn't load the image.");
+            self.view = View::Images;
+            return;
+        }
+        let bytes = match read_capped(&j.temp, 10 * 1024 * 1024) {
+            Ok(b) => b,
+            Err(_) => {
+                let _ = fs::remove_file(&j.temp);
+                cx.toast_tone(Tone::Critical, "The image is too large.");
+                self.view = View::Images;
+                return;
+            }
+        };
+        let _ = fs::remove_file(&j.temp);
+        let max_w = self.theme.m.width.saturating_sub(2 * self.theme.m.margin);
+        let max_h = (self.theme.m.height - self.theme.m.bar_h - 2 * self.theme.m.margin_v).max(20);
+        match decode_image(&bytes, max_w, max_h) {
+            Ok(img) => {
+                self.image = Some(img);
+                self.image_title = j.title;
+            }
+            Err(why) => {
+                cx.toast_tone(Tone::Critical, &why);
+                self.view = View::Images;
+            }
+        }
+    }
+
     fn form_title(&self, i: usize) -> &str {
         self.article
             .as_ref()
@@ -574,6 +686,8 @@ impl WebReader {
             | View::Form(_)
             | View::Bookmarks
             | View::History
+            | View::Images
+            | View::Image
             | View::Downloads
             | View::Error(_) => true,
             _ => false,
@@ -610,12 +724,16 @@ impl WebReader {
                 self.view = View::Forms;
                 true
             }
-            View::Bookmarks | View::History => {
+            View::Bookmarks | View::History | View::Images => {
                 self.view = if self.article.is_some() {
                     View::Article
                 } else {
                     View::Start
                 };
+                true
+            }
+            View::Image => {
+                self.view = View::Images;
                 true
             }
             View::Downloads => {
@@ -815,7 +933,7 @@ impl WebReader {
     /// curl arguments that look like a browser navigation: standard
     /// headers, a cookie jar in the cache folder, and a referer when a link
     /// is followed.
-    fn request_args(&self, referer: Option<&str>, nav: bool) -> Vec<String> {
+    fn request_args(&self, referer: Option<&str>, nav: bool, accept: Option<&str>) -> Vec<String> {
         let mut a: Vec<String> = vec![
             self.curl.clone(),
             "-sS".into(),
@@ -832,7 +950,10 @@ impl WebReader {
             "-A".into(),
             UA.into(),
             "-H".into(),
-            "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8".into(),
+            format!(
+                "Accept: {}",
+                accept.unwrap_or("text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
+            ),
             "-H".into(),
             "Accept-Language: en-US,en;q=0.9,uk;q=0.8".into(),
             "-H".into(),
@@ -896,7 +1017,7 @@ impl WebReader {
             self.article.as_ref().and_then(|a| a.url.clone())
         };
         let fmt = "%{http_code}\t%{content_type}\t%{url_effective}\n";
-        let mut args = self.request_args(referer.as_deref(), true);
+        let mut args = self.request_args(referer.as_deref(), true, None);
         if post.is_some() {
             args.push("-H".into());
             args.push("Content-Type: application/x-www-form-urlencoded".into());
@@ -954,7 +1075,7 @@ impl WebReader {
         let temp = self.temp_path("dl");
         let temp_s = temp.to_string_lossy().into_owned();
         let referer = self.article.as_ref().and_then(|a| a.url.clone());
-        let mut args = self.request_args(referer.as_deref(), false);
+        let mut args = self.request_args(referer.as_deref(), false, None);
         args.push("-o".into());
         args.push(temp_s);
         args.push("--".into());
@@ -1030,6 +1151,11 @@ impl WebReader {
         } else {
             Vec::new()
         };
+        let images = if is_html {
+            extract_images(&text, None)
+        } else {
+            Vec::new()
+        };
         let (title, markdown) = if is_html {
             let (t, md) = html_to_markdown(&text, None);
             (if t.is_empty() { stem.clone() } else { t }, md)
@@ -1052,6 +1178,7 @@ impl WebReader {
             markdown,
             doc,
             forms,
+            images,
         });
         self.history.clear();
         self.scroll.set(0);
@@ -1144,6 +1271,11 @@ impl WebReader {
         } else {
             Vec::new()
         };
+        let images = if is_html {
+            extract_images(&text, Some(&final_url))
+        } else {
+            Vec::new()
+        };
         let (html_title, mut markdown) = if is_html {
             match readable_markdown(&text, &final_url) {
                 Some((title, md)) if !md.trim().is_empty() => (title, md),
@@ -1214,6 +1346,7 @@ impl WebReader {
             markdown,
             doc,
             forms,
+            images,
         };
         if let Some(old) = self.article.take()
             && j.push_old
@@ -1367,6 +1500,37 @@ impl WebReader {
         ui.list(&self.history_list, &rows);
     }
 
+    fn draw_images(&self, ui: &mut Ui) {
+        let Some(article) = &self.article else {
+            return;
+        };
+        if article.images.is_empty() {
+            ui.message("file-image", "No images on this page.");
+            return;
+        }
+        let labels: Vec<String> = article.images.iter().map(|i| i.label()).collect();
+        let hosts: Vec<String> = article.images.iter().map(|i| host(&i.url)).collect();
+        let rows: Vec<Row> = article
+            .images
+            .iter()
+            .zip(&labels)
+            .zip(&hosts)
+            .map(|((_, label), h)| Row::link(label).value(h).icon("file-image"))
+            .collect();
+        ui.list(&self.images_list, &rows);
+    }
+
+    fn draw_image(&self, ui: &mut Ui) {
+        let area = ui.rest();
+        if let Some(img) = &self.image {
+            let (x, y) = crate::images::centre(area, img);
+            ui.canvas().image(x, y, img);
+        } else {
+            let note = self.image_title.clone();
+            ui.notice("file-image", None, "Opening the image", &note, &[]);
+        }
+    }
+
     fn draw_downloads(&self, ui: &mut Ui) {
         if let Some(dl) = &self.dl_job {
             ui.progress(&format!("Saving {}", dl.name), None, 0);
@@ -1436,6 +1600,14 @@ impl Page for WebReader {
             View::Form(i) => self.form_title(*i),
             View::Bookmarks => "Bookmarks",
             View::History => "History",
+            View::Images => "Images",
+            View::Image => {
+                if self.image_title.trim().is_empty() {
+                    "Image"
+                } else {
+                    self.image_title.as_str()
+                }
+            }
             View::Downloads => "Downloads",
             View::Error(_) => "Couldn't open",
         }
@@ -1448,6 +1620,7 @@ impl Page for WebReader {
             View::Form(_) => "pencil",
             View::Bookmarks => "pin",
             View::History => "clock",
+            View::Images | View::Image => "file-image",
             View::Downloads => "download",
             _ => APP_ICON,
         }
@@ -1460,7 +1633,9 @@ impl Page for WebReader {
             | View::Forms
             | View::Form(_)
             | View::Bookmarks
-            | View::History => self
+            | View::History
+            | View::Images
+            | View::Image => self
                 .article
                 .as_ref()
                 .map(|a| a.host.as_str())
@@ -1476,7 +1651,9 @@ impl Page for WebReader {
     fn status(&self) -> Option<(&str, Tone)> {
         if self.dl_job.is_some() {
             Some(("SAVE", Tone::Info))
-        } else if self.nav_job.is_some() && !matches!(self.view, View::Loading) {
+        } else if (self.nav_job.is_some() && !matches!(self.view, View::Loading))
+            || self.image_job.is_some()
+        {
             Some(("LOAD", Tone::Info))
         } else {
             None
@@ -1551,6 +1728,11 @@ impl Page for WebReader {
                 .chip(5, Chip::new("list", "Forms").runs(CMD_FORMS))
                 .chip(6, chip(6, "download", "Saved", CMD_DOWNLOADS))
                 .chip(7, chip(7, "globe", "Address", CMD_ADDRESS)),
+            View::Images => Bars::top()
+                .chip(5, self.back_chip())
+                .chip(6, chip(6, "link", "Links", CMD_LINKS))
+                .chip(7, chip(7, "globe", "Address", CMD_ADDRESS)),
+            View::Image => Bars::top_only(),
             View::Bookmarks => Bars::top()
                 .chip(5, self.back_chip())
                 .chip(6, chip(6, "clock", "History", CMD_HISTORY))
@@ -1645,6 +1827,12 @@ impl Page for WebReader {
                 .opens()
                 .enabled(self.article_links() > 0),
         );
+        c.add(
+            Command::action(CMD_IMAGES, "Images")
+                .keys("i")
+                .opens()
+                .enabled(self.article_images() > 0),
+        );
         c.add(Command::action(CMD_ARTICLE, "Article").keys_only());
         c.add(
             Command::action(CMD_FORMS, "Forms")
@@ -1724,6 +1912,7 @@ impl Page for WebReader {
                     self.view = View::Links;
                 }
             }
+            CMD_IMAGES => self.show_images(),
             CMD_FORMS => self.show_forms(),
             CMD_BOOKMARK => {
                 if matches!(self.view, View::Bookmarks) {
@@ -1874,6 +2063,13 @@ impl Page for WebReader {
                     self.open_entry(entry, cx);
                 }
             }
+            View::Images => {
+                self.images_list.set_len(self.article_images());
+                if let Some(Action::Open(i)) = self.images_list.key(key) {
+                    self.start_image(i, cx);
+                }
+            }
+            View::Image => {}
             View::Downloads => {
                 self.dl_list.set_len(self.downloads.len());
                 if let Some(Action::Open(i)) = self.dl_list.key(key) {
@@ -1903,6 +2099,8 @@ impl Page for WebReader {
             | View::Form(_)
             | View::Bookmarks
             | View::History
+            | View::Images
+            | View::Image
             | View::Downloads
             | View::Error(_) => {
                 self.go_back();
@@ -1940,6 +2138,8 @@ impl Page for WebReader {
             View::Form(i) => self.draw_form(*i, ui),
             View::Bookmarks => self.draw_bookmarks(ui),
             View::History => self.draw_history(ui),
+            View::Images => self.draw_images(ui),
+            View::Image => self.draw_image(ui),
             View::Downloads => self.draw_downloads(ui),
             View::Error(why) => {
                 ui.notice(
@@ -1990,6 +2190,14 @@ impl Page for WebReader {
     }
 
     fn job(&mut self, job: Job, event: JobEvent, cx: &mut Cx) {
+        if self.image_job.as_ref().is_some_and(|j| j.id == job) {
+            if let JobEvent::Done(code) = event
+                && let Some(j) = self.image_job.take()
+            {
+                self.finish_image(j, code, cx);
+            }
+            return;
+        }
         if self.nav_job.as_ref().is_some_and(|j| j.id == job) {
             match event {
                 JobEvent::Line(l) => {
@@ -2035,6 +2243,9 @@ impl Page for WebReader {
 
     fn low_memory(&mut self, _: u8, _: &mut Cx) {
         self.layout.replace(None);
+        if !matches!(self.view, View::Image) {
+            self.image = None;
+        }
     }
 
     fn stop(&mut self, _: &mut Cx) {
@@ -2042,6 +2253,9 @@ impl Page for WebReader {
             let _ = fs::remove_file(j.temp);
         }
         if let Some(j) = self.dl_job.take() {
+            let _ = fs::remove_file(j.temp);
+        }
+        if let Some(j) = self.image_job.take() {
             let _ = fs::remove_file(j.temp);
         }
     }

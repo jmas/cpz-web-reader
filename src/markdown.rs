@@ -337,6 +337,7 @@ fn parse_styled(
             }
             '!' if src[i + 1..].starts_with('[') => {
                 if let Some(end) = image_end(src, i) {
+                    text.push_str("[image]");
                     i = end;
                 } else {
                     text.push('!');
@@ -358,7 +359,12 @@ fn parse_styled(
                     let edit = url.contains("action=edit")
                         && label_text.trim().eq_ignore_ascii_case("edit");
                     let image = label.contains("![") || label.trim_start().starts_with('!');
-                    if citation || edit || image {
+                    if citation || edit {
+                        i = end + 1;
+                        continue;
+                    }
+                    if image {
+                        text.push_str("[image]");
                         i = end + 1;
                         continue;
                     }
