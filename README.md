@@ -67,6 +67,8 @@ you fill and submit simple HTML forms.
 - Google Search needs JavaScript and answers with a script-only shell; the
   app says so and suggests Bing or DuckDuckGo instead of showing an empty
   page.
+- Images decode PNG, JPEG and WebP, including WebP alpha; an animated WebP
+  shows its first frame. WebP images up to 16 million pixels are accepted.
 - Fetched pages and decoded images are kept in a fixed 32 MiB disk cache at
   `~/.cache/cpz-web-reader/cache`. Least recently used entries are evicted
   first. Reopening uses the cache and marks the page `CACHED`; Reload

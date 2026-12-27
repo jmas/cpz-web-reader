@@ -712,11 +712,11 @@ impl WebReader {
 
     fn open_media(&mut self, media: usize, cx: &mut Cx) {
         self.article_focus_link = None;
-        let Some((kind, url)) = self
+        let Some((kind, url, link)) = self
             .article
             .as_ref()
             .and_then(|a| a.doc.media.get(media))
-            .map(|m| (m.kind, m.url.clone()))
+            .map(|m| (m.kind, m.url.clone(), m.link.clone()))
         else {
             return;
         };
@@ -728,6 +728,10 @@ impl WebReader {
                     .and_then(|a| a.images.iter().position(|i| i.url == url));
                 if let Some(idx) = idx {
                     self.start_image(idx, cx);
+                } else if let Some(link) = link {
+                    // Formats the viewer cannot decode are left out of the
+                    // image list, but a wrapping link still opens.
+                    self.begin_navigate(link, true, false, cx);
                 } else {
                     cx.toast_tone(Tone::Warning, "This image isn't available.");
                 }
@@ -1542,7 +1546,7 @@ impl WebReader {
         let Ok(mut f) = fs::File::open(src) else {
             return "img";
         };
-        let mut head = [0u8; 8];
+        let mut head = [0u8; 12];
         if f.read_exact(&mut head).is_err() {
             return "img";
         }
@@ -1550,6 +1554,8 @@ impl WebReader {
             "png"
         } else if head.starts_with(&[0xff, 0xd8]) {
             "jpg"
+        } else if &head[..4] == b"RIFF" && &head[8..12] == b"WEBP" {
+            "webp"
         } else {
             "img"
         }
@@ -1564,7 +1570,11 @@ impl WebReader {
             .unwrap_or("");
         let mut name = download_name(url);
         let lower = name.to_ascii_lowercase();
-        if !(lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg")) {
+        if !(lower.ends_with(".png")
+            || lower.ends_with(".jpg")
+            || lower.ends_with(".jpeg")
+            || lower.ends_with(".webp"))
+        {
             name = format!("{name}.{}", self.image_ext());
         }
         name
@@ -1578,7 +1588,15 @@ impl WebReader {
         let spec = PickSpec::save(&self.image_default_name())
             .filter(
                 "Images",
-                &["image/png", "image/jpeg", "*.png", "*.jpg", "*.jpeg"],
+                &[
+                    "image/png",
+                    "image/jpeg",
+                    "image/webp",
+                    "*.png",
+                    "*.jpg",
+                    "*.jpeg",
+                    "*.webp",
+                ],
             )
             .starting_in(&self.pictures_folder());
         let pick = cx.pick(spec);

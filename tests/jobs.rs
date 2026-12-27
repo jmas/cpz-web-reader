@@ -1122,3 +1122,51 @@ fn a_bookmark_opened_from_start_backs_to_start_and_forward_returns() {
     assert_eq!(d.title(), "Page B");
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn views_webp_and_opens_the_link_around_an_unsupported_image() {
+    use image_webp::{ColorType, WebPEncoder};
+    let _one = ONE.lock().unwrap();
+    let h = home("webp-linked");
+    let mut webp = Vec::new();
+    WebPEncoder::new(&mut webp)
+        .encode(
+            &[255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0],
+            2,
+            2,
+            ColorType::Rgb8,
+        )
+        .unwrap();
+    let webp_path = h.join("pic.webp");
+    fs::write(&webp_path, &webp).unwrap();
+    let curl = h.join("fake-webp-curl");
+    let script = format!(
+        "#!/bin/sh\nout=''\nlast=''\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = '-o' ]; then out=\"$a\"; fi\n  prev=\"$a\"\n  last=\"$a\"\ndone\ncase \"$last\" in\n  *pic.webp) cp '{webp}' \"$out\" ;;\n  *page-two*) cat > \"$out\" <<'EOF'\n<!doctype html><html><head><title>Page Two</title></head><body><article><h1>Page Two</h1><p>Enough readable text for the linked page after the unsupported picture.</p></article></body></html>\nEOF\n    printf '200\\ttext/html; charset=utf-8\\thttps://example.com/page-two\\n' ;;\n  *) cat > \"$out\" <<'EOF'\n<!doctype html><html><head><title>Pics</title></head><body><article>\n<h1>Pics</h1>\n<p>Some readable text around the pictures so this page is extracted cleanly.</p>\n<img src=\"https://example.com/pic.webp\" alt=\"Webp picture\">\n<a href=\"https://example.com/page-two\"><img src=\"https://example.com/vector.avif\" alt=\"Vector\"></a>\n<p>The end of the page has enough words for the article reader.</p>\n</article></body></html>\nEOF\n  printf '200\\ttext/html; charset=utf-8\\thttps://example.com/page\\n' ;;\nesac\nexit 0\n",
+        webp = webp_path.display()
+    );
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.frame();
+    d.keys("enter");
+    d.keys("type example.com/page");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Pics");
+    // The WebP placeholder opens in the viewer.
+    d.keys("tab\nenter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Webp picture");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    d.keys("esc");
+    d.frame();
+    assert_eq!(d.title(), "Pics");
+    // The unsupported image is still a link: its placeholder opens the page.
+    d.keys("tab\ntab\nenter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Page Two");
+    let _ = fs::remove_dir_all(&h);
+}

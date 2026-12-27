@@ -22,6 +22,8 @@ pub struct Media {
     pub kind: MediaKind,
     pub url: String,
     pub label: String,
+    /// The page link wrapping this image, if any.
+    pub link: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -390,6 +392,7 @@ fn parse_styled(
                             kind: MediaKind::Image,
                             url,
                             label,
+                            link: None,
                         });
                         let mut style = base_style.clone();
                         style.media = Some(id);
@@ -437,6 +440,7 @@ fn parse_styled(
                             kind: MediaKind::Video,
                             url: video_url,
                             label: label_text,
+                            link: None,
                         });
                         let mut style = base_style.clone();
                         style.media = Some(id);
@@ -447,7 +451,25 @@ fn parse_styled(
                     if image {
                         push_span(&mut out, &text, &base_style);
                         text.clear();
+                        let outer = match base {
+                            Some(b) => resolve_url(b, &url),
+                            None => {
+                                if url.starts_with("http://") || url.starts_with("https://") {
+                                    Some(url.clone())
+                                } else {
+                                    None
+                                }
+                            }
+                        };
+                        let start = media.len();
                         let inner = parse_styled(label, base, links, media, base_style.clone());
+                        if let Some(outer) = outer {
+                            for m in media.iter_mut().skip(start) {
+                                if m.kind == MediaKind::Image && m.link.is_none() {
+                                    m.link = Some(outer.clone());
+                                }
+                            }
+                        }
                         out.extend(inner);
                         i = end + 1;
                         continue;
@@ -654,6 +676,7 @@ mod tests {
         assert_eq!(doc.media[0].kind, MediaKind::Image);
         assert_eq!(doc.media[0].url, "https://x.test/i.png");
         assert_eq!(doc.media[0].label, "Logo");
+        assert_eq!(doc.media[0].link, None);
         let para = match &doc.blocks[0] {
             Block::Paragraph(s) => s,
             _ => panic!("paragraph"),
@@ -662,6 +685,25 @@ mod tests {
         assert!(text.contains("Rust"));
         assert!(text.contains("[Image: Logo]"), "{text}");
         assert!(!text.contains("edit"));
+    }
+
+    #[test]
+    fn linked_images_keep_their_wrapping_link() {
+        let doc = parse_markdown(
+            "[![A picture](https://x.test/pic.webp)](https://x.test/page)",
+            Some("https://x.test/"),
+        );
+        assert_eq!(doc.media.len(), 1);
+        assert_eq!(doc.media[0].kind, MediaKind::Image);
+        assert_eq!(doc.media[0].url, "https://x.test/pic.webp");
+        assert_eq!(doc.media[0].label, "A picture");
+        assert_eq!(doc.media[0].link.as_deref(), Some("https://x.test/page"));
+        let para = match &doc.blocks[0] {
+            Block::Paragraph(s) => s,
+            _ => panic!("paragraph"),
+        };
+        let text: String = para.iter().map(|s| s.text.as_str()).collect();
+        assert!(text.contains("[Image: A picture]"), "{text}");
     }
 
     #[test]

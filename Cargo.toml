@@ -18,6 +18,8 @@ gh0st-app = { git = "https://github.com/therezor/CardPuterZeroOS", branch = "sdk
 dom_smoothie = "0.20"
 # JPEG decoding for the image viewer.
 jpeg-decoder = { version = "0.3", default-features = false }
+# Pure Rust WebP decoding for the image viewer.
+image-webp = "0.2"
 
 # Gh0st's own profile: small code, one unit, no symbols, for a 512 MB device.
 [profile.release]

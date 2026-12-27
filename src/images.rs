@@ -70,7 +70,6 @@ pub fn extract_images(html: &str, base: Option<&str>) -> Vec<ImageRef> {
             "svg"
                 | "ico"
                 | "gif"
-                | "webp"
                 | "avif"
                 | "bmp"
                 | "tif"
@@ -122,7 +121,7 @@ pub fn extract_images(html: &str, base: Option<&str>) -> Vec<ImageRef> {
     out
 }
 
-/// Decodes a PNG or JPEG into an RGB565 image that fits `max_w` x `max_h`.
+/// Decodes a PNG, JPEG or WebP into an RGB565 image that fits `max_w` x `max_h`.
 pub fn decode_image(bytes: &[u8], max_w: i32, max_h: i32) -> Result<Image, String> {
     if max_w <= 0 || max_h <= 0 {
         return Err("no room for the image".into());
@@ -131,8 +130,139 @@ pub fn decode_image(bytes: &[u8], max_w: i32, max_h: i32) -> Result<Image, Strin
         decode_png(bytes, max_w, max_h)
     } else if bytes.starts_with(&[0xff, 0xd8]) {
         decode_jpeg(bytes, max_w, max_h)
+    } else if is_webp(bytes) {
+        decode_webp(bytes, max_w, max_h)
     } else {
         Err("This image format isn't supported yet.".into())
+    }
+}
+
+fn is_webp(bytes: &[u8]) -> bool {
+    bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP"
+}
+
+fn decode_webp(bytes: &[u8], max_w: i32, max_h: i32) -> Result<Image, String> {
+    use image_webp::WebPDecoder;
+    let mut dec =
+        WebPDecoder::new(std::io::Cursor::new(bytes)).map_err(|_| "Couldn't decode the WebP.")?;
+    let (w, h) = dec.dimensions();
+    if w == 0 || h == 0 || w as u64 * h as u64 > 16_000_000 {
+        return Err("The image is too large.".into());
+    }
+    dec.set_memory_limit(64 * 1024 * 1024);
+    let size = dec.output_buffer_size().ok_or("The image is too large.")?;
+    if size > 96 * 1024 * 1024 {
+        return Err("The image is too large.".into());
+    }
+    let mut buf = vec![0u8; size];
+    dec.read_image(&mut buf)
+        .map_err(|_| "Couldn't decode the WebP.")?;
+    let (tw, th) = fit_dims(w, h, max_w, max_h);
+    if dec.has_alpha() {
+        if buf.len() != (w as usize).saturating_mul(h as usize).saturating_mul(4) {
+            return Err("Short WebP frame.".into());
+        }
+        Ok(scale_rgba(
+            &buf,
+            w as usize,
+            h as usize,
+            tw as usize,
+            th as usize,
+        ))
+    } else {
+        if buf.len() != (w as usize).saturating_mul(h as usize).saturating_mul(3) {
+            return Err("Short WebP frame.".into());
+        }
+        Ok(scale_rgb_bytes(
+            &buf,
+            w as usize,
+            h as usize,
+            tw as usize,
+            th as usize,
+        ))
+    }
+}
+
+fn scale_rgb_bytes(src: &[u8], sw: usize, sh: usize, tw: usize, th: usize) -> Image {
+    let mut px = Vec::with_capacity(tw * th);
+    for ty in 0..th {
+        let y0 = ty * sh / th;
+        let y1 = (((ty + 1) * sh / th).max(y0 + 1)).min(sh);
+        for tx in 0..tw {
+            let x0 = tx * sw / tw;
+            let x1 = (((tx + 1) * sw / tw).max(x0 + 1)).min(sw);
+            let mut acc = [0u32; 3];
+            let mut n = 0u32;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = (y * sw + x) * 3;
+                    if let Some(p) = src.get(i..i + 3) {
+                        acc[0] += p[0] as u32;
+                        acc[1] += p[1] as u32;
+                        acc[2] += p[2] as u32;
+                        n += 1;
+                    }
+                }
+            }
+            let d = n.max(1);
+            px.push(rgb(
+                (acc[0] / d) as u8,
+                (acc[1] / d) as u8,
+                (acc[2] / d) as u8,
+            ));
+        }
+    }
+    Image {
+        w: tw as i32,
+        h: th as i32,
+        px,
+        alpha: vec![255; tw * th],
+    }
+}
+
+fn scale_rgba(src: &[u8], sw: usize, sh: usize, tw: usize, th: usize) -> Image {
+    let mut px = Vec::with_capacity(tw * th);
+    let mut alpha = Vec::with_capacity(tw * th);
+    for ty in 0..th {
+        let y0 = ty * sh / th;
+        let y1 = (((ty + 1) * sh / th).max(y0 + 1)).min(sh);
+        for tx in 0..tw {
+            let x0 = tx * sw / tw;
+            let x1 = (((tx + 1) * sw / tw).max(x0 + 1)).min(sw);
+            let mut acc = [0u32; 4];
+            let mut n = 0u32;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = (y * sw + x) * 4;
+                    if let Some(p) = src.get(i..i + 4) {
+                        let a = p[3] as u32;
+                        acc[0] += p[0] as u32 * a;
+                        acc[1] += p[1] as u32 * a;
+                        acc[2] += p[2] as u32 * a;
+                        acc[3] += a;
+                        n += 1;
+                    }
+                }
+            }
+            let a = acc[3];
+            if let (Some(r), Some(g), Some(b)) = (
+                acc[0].checked_div(a),
+                acc[1].checked_div(a),
+                acc[2].checked_div(a),
+            ) {
+                px.push(rgb(r as u8, g as u8, b as u8));
+                alpha.push((a / n.max(1)) as u8);
+            } else {
+                px.push(rgb(0, 0, 0));
+                alpha.push(0);
+            }
+        }
+    }
+    Image {
+        w: tw as i32,
+        h: th as i32,
+        px,
+        alpha,
     }
 }
 
@@ -290,7 +420,7 @@ mod tests {
             <img src="/pic.webp" alt="webp">
             </article><nav><img src="/nav.png" alt="nav"></nav></body></html>"#;
         let imgs = extract_images(html, Some("https://example.com/page"));
-        assert_eq!(imgs.len(), 2, "{imgs:?}");
+        assert_eq!(imgs.len(), 3, "{imgs:?}");
         assert_eq!(imgs[0].url, "https://example.com/img/photo.jpg");
         assert_eq!(imgs[0].label(), "A photo");
         assert_eq!(
@@ -300,6 +430,47 @@ mod tests {
         assert_eq!(imgs[1].url, "https://example.com/images/chart.png");
         assert_eq!(imgs[1].label(), "https://example.com/images/chart.png");
         assert_eq!(imgs[1].link, None);
+        assert_eq!(imgs[2].url, "https://example.com/pic.webp");
+        assert_eq!(imgs[2].label(), "webp");
+    }
+
+    #[test]
+    fn decodes_webp_rgb_and_alpha_and_fits_the_box() {
+        use image_webp::{ColorType, WebPEncoder};
+        let mut rgb = Vec::new();
+        WebPEncoder::new(&mut rgb)
+            .encode(
+                &[255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0],
+                2,
+                2,
+                ColorType::Rgb8,
+            )
+            .unwrap();
+        let img = decode_image(&rgb, 1, 1).unwrap();
+        assert_eq!((img.w, img.h), (1, 1));
+        assert_eq!(img.alpha, vec![255]);
+        let big = decode_image(&rgb, 10, 10).unwrap();
+        assert_eq!((big.w, big.h), (10, 10));
+        assert_eq!(big.alpha, vec![255; 100]);
+
+        let mut rgba = Vec::new();
+        WebPEncoder::new(&mut rgba)
+            .encode(
+                &[
+                    255, 0, 0, 255, 0, 255, 0, 0, 0, 0, 255, 128, 255, 255, 255, 255,
+                ],
+                2,
+                2,
+                ColorType::Rgba8,
+            )
+            .unwrap();
+        let img = decode_image(&rgba, 2, 2).unwrap();
+        assert_eq!((img.w, img.h), (2, 2));
+        assert_eq!(img.alpha[0], 255);
+        assert_eq!(img.alpha[1], 0);
+        assert_eq!(img.alpha[2], 128);
+        assert_eq!(img.alpha[3], 255);
+        assert!(decode_image(b"not an image", 80, 50).is_err());
     }
 
     #[test]

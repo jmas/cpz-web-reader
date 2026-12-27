@@ -28,5 +28,6 @@ install -m 0644 icon.png "$root/usr/share/APPLaunch/share/images/$pkg.png"
 install -m 0644 LICENSE "$root/usr/share/doc/$pkg/LICENSE"
 install -m 0644 gh0st-app-NOTICES.txt "$root/usr/share/doc/$pkg/gh0st-app-NOTICES.txt"
 install -m 0644 dom_smoothie-LICENSE.txt "$root/usr/share/doc/$pkg/dom_smoothie-LICENSE.txt"
+install -m 0644 image-webp-LICENSE.txt "$root/usr/share/doc/$pkg/image-webp-LICENSE.txt"
 
 dpkg-deb --root-owner-group --build "$root" "${pkg}_${ver}_${arch}.deb"
