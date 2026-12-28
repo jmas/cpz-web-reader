@@ -358,12 +358,31 @@ fn flow(
         }
         if word_w <= right - x {
             if has_word {
+                let next_target = word
+                    .parts
+                    .first()
+                    .and_then(|p| p.target)
+                    .filter(|t| word.parts.iter().all(|p| p.target == Some(*t)));
+                let prev_target = runs
+                    .iter()
+                    .rev()
+                    .find(|r| !r.text.trim().is_empty())
+                    .and_then(|r| r.target);
+                let space_target = if next_target.is_some() && next_target == prev_target {
+                    next_target
+                } else {
+                    None
+                };
                 runs.push(Run {
                     x,
                     text: " ".to_string(),
                     font: primary,
-                    color: t.c.fg,
-                    target: None,
+                    color: if space_target.is_some() {
+                        t.c.accent
+                    } else {
+                        t.c.fg
+                    },
+                    target: space_target,
                 });
                 x += space_w;
             }
@@ -670,5 +689,59 @@ mod tests {
             accent(&plain),
             accent(&focused)
         );
+    }
+
+    #[test]
+    fn link_spaces_stay_part_of_the_link_for_underline_and_fill() {
+        let t = Theme::default();
+        let doc = parse_markdown("[alpha beta gamma](https://example.com)", None);
+        let lay = layout(&doc, &t, 200);
+        let line = lay
+            .lines
+            .iter()
+            .find(|l| l.runs.iter().any(|r| r.target == Some(LinkTarget::Link(0))))
+            .unwrap();
+        let linked: Vec<&Run> = line
+            .runs
+            .iter()
+            .filter(|r| r.target == Some(LinkTarget::Link(0)))
+            .collect();
+        assert!(linked.len() >= 5, "expected words and spaces");
+        assert!(
+            linked
+                .iter()
+                .filter(|r| r.text.trim().is_empty())
+                .all(|r| r.color == t.c.accent),
+            "link spaces must keep the accent colour"
+        );
+        let spaces = line
+            .runs
+            .iter()
+            .filter(|r| r.text.trim().is_empty() && r.target == Some(LinkTarget::Link(0)))
+            .count();
+        assert_eq!(spaces, 2, "both spaces belong to the link");
+
+        let r = Rect::new(0, 0, 200, 40);
+        let mut focused = Canvas::new(200, 40);
+        focused.clear(r, t.c.bg);
+        draw(
+            &mut focused,
+            &t,
+            &lay.lines,
+            0,
+            0,
+            r,
+            false,
+            Some(LinkTarget::Link(0)),
+            None,
+        );
+        let space = line
+            .runs
+            .iter()
+            .find(|run| run.text.trim().is_empty() && run.target == Some(LinkTarget::Link(0)))
+            .unwrap();
+        let x = space.x + space.font.measure(" ") / 2;
+        let y = line.h / 2;
+        assert_eq!(focused.get(x, y), t.c.accent, "fill covers the gap");
     }
 }
