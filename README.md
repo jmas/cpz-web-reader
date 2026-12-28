@@ -51,8 +51,9 @@ you fill and submit simple HTML forms.
   same when the focused item has scrolled away. Images, videos and audio
   render as inline framed chips in the text: an image, video or music icon
   with the alt/title in smaller text, or `Image`, `Video` or `Audio` when
-  there is no label. A label too long for one line wraps inside a framed
-  block. They are highlighted like links and open by click or Tab and
+  there is no label. ICO images render inline as small icons without a frame
+  or alt text, and stay clickable. A label too long for one line wraps inside
+  a framed block. They are highlighted like links and open by click or Tab and
   Enter. Links lists every link. File links download
   to `~/Downloads`; binary responses to page links are saved there too.
   Downloads lists the folder, newest first, and Enter opens a file in its
@@ -108,7 +109,10 @@ you fill and submit simple HTML forms.
   animated WebP shows its first frame. ICO files may hold PNG or BMP
   entries. WebP images up to 16 million pixels are accepted.
   Images in the rendered text load even when the page uses lazy `data-src`
-  attributes or puts small images outside the usual image list. The viewer
+  attributes or puts small images outside the usual image list. ICO images
+  in the page content are fetched in the background, up to 32 at once, and
+  drawn inline in place when decoded; until then a small fallback icon is
+  shown. The viewer
   shows the format, original dimensions and `alpha` when the image is
   transparent. While loading it shows the size or percentage, and Esc
   cancels the load while staying in the viewer. When an image can't be
