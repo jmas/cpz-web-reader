@@ -2671,7 +2671,8 @@ impl WebReader {
             if !html_like {
                 // A link that looked like a page answered with a file: save it
                 // under the name and type the response headers give it.
-                let name = download_filename(headers.filename.as_deref(), &final_url, &ctype);
+                let name =
+                    download_filename(headers.filename.as_deref(), &final_url, &ctype, &j.temp);
                 match self.save_temp_as(&j.temp, &name) {
                     Ok(path) => {
                         let saved = path
@@ -2916,7 +2917,7 @@ impl WebReader {
                 }
                 None => (headers.ctype.clone(), j.url.clone()),
             };
-            let name = download_filename(headers.filename.as_deref(), &final_url, &ctype);
+            let name = download_filename(headers.filename.as_deref(), &final_url, &ctype, &j.temp);
             match self.save_temp_as(&j.temp, &name) {
                 Ok(path) => {
                     let saved = path
@@ -5021,27 +5022,177 @@ fn read_head(path: &Path, max: usize) -> Vec<u8> {
 }
 
 fn mime_extension(ctype: &str) -> Option<&'static str> {
-    let base = ctype.split(';').next()?.trim();
-    match base {
+    let base = ctype.split(';').next()?.trim().to_ascii_lowercase();
+    match base.as_str() {
         "application/x-bittorrent" | "application/bittorrent" => Some("torrent"),
         "application/pdf" => Some("pdf"),
-        "application/zip" => Some("zip"),
+        "application/epub+zip" => Some("epub"),
+        "application/zip" | "application/x-zip-compressed" => Some("zip"),
         "application/gzip" | "application/x-gzip" => Some("gz"),
         "application/x-tar" => Some("tar"),
+        "application/x-bzip2" => Some("bz2"),
+        "application/x-xz" => Some("xz"),
         "application/x-7z-compressed" => Some("7z"),
         "application/vnd.rar" | "application/x-rar-compressed" => Some("rar"),
+        "application/x-msdownload"
+        | "application/vnd.microsoft.portable-executable"
+        | "application/x-dosexec" => Some("exe"),
+        "application/vnd.debian.binary-package" | "application/x-debian-package" => Some("deb"),
+        "application/vnd.android.package-archive" => Some("apk"),
+        "application/java-archive" | "application/x-java-archive" => Some("jar"),
+        "application/x-rpm" => Some("rpm"),
+        "application/x-apple-diskimage" => Some("dmg"),
+        "application/wasm" => Some("wasm"),
+        "application/msword" => Some("doc"),
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => Some("docx"),
+        "application/vnd.ms-excel" => Some("xls"),
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => Some("xlsx"),
+        "application/vnd.ms-powerpoint" => Some("ppt"),
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => Some("pptx"),
+        "application/vnd.oasis.opendocument.text" => Some("odt"),
+        "application/vnd.oasis.opendocument.spreadsheet" => Some("ods"),
+        "application/vnd.oasis.opendocument.presentation" => Some("odp"),
+        "application/rtf" | "text/rtf" => Some("rtf"),
+        "application/json" => Some("json"),
+        "application/xml" | "text/xml" => Some("xml"),
+        "application/javascript" | "text/javascript" => Some("js"),
+        "text/html" => Some("html"),
+        "text/plain" => Some("txt"),
+        "text/csv" => Some("csv"),
+        "text/css" => Some("css"),
+        "text/markdown" => Some("md"),
         "image/png" => Some("png"),
         "image/jpeg" => Some("jpg"),
         "image/webp" => Some("webp"),
         "image/gif" => Some("gif"),
+        "image/bmp" => Some("bmp"),
         "image/svg+xml" => Some("svg"),
+        "image/tiff" => Some("tiff"),
+        "image/heic" => Some("heic"),
+        "image/avif" => Some("avif"),
+        "image/x-icon" | "image/vnd.microsoft.icon" => Some("ico"),
         "audio/mpeg" => Some("mp3"),
         "audio/flac" => Some("flac"),
         "audio/ogg" => Some("ogg"),
+        "audio/opus" => Some("opus"),
+        "audio/wav" | "audio/x-wav" => Some("wav"),
+        "audio/mp4" | "audio/x-m4a" => Some("m4a"),
+        "audio/aac" => Some("aac"),
         "video/mp4" => Some("mp4"),
         "video/webm" => Some("webm"),
+        "video/x-matroska" => Some("mkv"),
+        "video/quicktime" => Some("mov"),
+        "video/x-msvideo" | "video/vnd.avi" => Some("avi"),
+        "video/mpeg" => Some("mpg"),
+        "video/x-flv" => Some("flv"),
+        "video/3gpp" => Some("3gp"),
+        "font/ttf" | "application/x-font-ttf" => Some("ttf"),
+        "font/otf" | "application/x-font-opentype" => Some("otf"),
+        "font/woff" => Some("woff"),
+        "font/woff2" => Some("woff2"),
         _ => None,
     }
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+}
+
+fn zip_extension(head: &[u8]) -> &'static str {
+    if contains_bytes(head, b"AndroidManifest.xml") {
+        "apk"
+    } else if contains_bytes(head, b"application/epub+zip") {
+        "epub"
+    } else if contains_bytes(head, b"application/vnd.oasis.opendocument.text") {
+        "odt"
+    } else if contains_bytes(head, b"application/vnd.oasis.opendocument.spreadsheet") {
+        "ods"
+    } else if contains_bytes(head, b"application/vnd.oasis.opendocument.presentation") {
+        "odp"
+    } else if contains_bytes(head, b"word/") {
+        "docx"
+    } else if contains_bytes(head, b"xl/") {
+        "xlsx"
+    } else if contains_bytes(head, b"ppt/") {
+        "pptx"
+    } else if contains_bytes(head, b"META-INF/MANIFEST.MF") {
+        "jar"
+    } else {
+        "zip"
+    }
+}
+
+fn sniff_extension(head: &[u8]) -> Option<&'static str> {
+    if head.starts_with(b"%PDF-") {
+        return Some("pdf");
+    }
+    if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some("png");
+    }
+    if head.starts_with(&[0xff, 0xd8, 0xff]) {
+        return Some("jpg");
+    }
+    if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
+        return Some("gif");
+    }
+    if head.len() >= 12 && &head[..4] == b"RIFF" {
+        return match &head[8..12] {
+            b"WEBP" => Some("webp"),
+            b"WAVE" => Some("wav"),
+            b"AVI " => Some("avi"),
+            _ => None,
+        };
+    }
+    if head.starts_with(b"\x1f\x8b") {
+        return Some("gz");
+    }
+    if head.starts_with(b"BZh") {
+        return Some("bz2");
+    }
+    if head.starts_with(b"\xfd7zXZ\x00") {
+        return Some("xz");
+    }
+    if head.starts_with(b"7z\xbc\xaf\x27\x1c") {
+        return Some("7z");
+    }
+    if head.starts_with(b"Rar!\x1a\x07") {
+        return Some("rar");
+    }
+    if head.len() > 262 && &head[257..262] == b"ustar" {
+        return Some("tar");
+    }
+    if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
+        return Some(zip_extension(head));
+    }
+    if head.starts_with(b"d") && contains_bytes(&head[..head.len().min(1024)], b"8:announce") {
+        return Some("torrent");
+    }
+    if head.starts_with(b"OggS") {
+        return Some("ogg");
+    }
+    if head.starts_with(b"fLaC") {
+        return Some("flac");
+    }
+    if head.starts_with(b"ID3") || (head.len() >= 2 && head[0] == 0xff && (head[1] & 0xe0) == 0xe0)
+    {
+        return Some("mp3");
+    }
+    if head.starts_with(b"\x00\x00\x01\x00") || head.starts_with(b"\x00\x00\x02\x00") {
+        return Some("ico");
+    }
+    if head.starts_with(b"MZ") {
+        return Some("exe");
+    }
+    if head.starts_with(b"{\\rtf") {
+        return Some("rtf");
+    }
+    if head.starts_with(b"SQLite format 3\0") {
+        return Some("sqlite");
+    }
+    None
 }
 
 fn is_page_extension(ext: &str) -> bool {
@@ -5052,18 +5203,28 @@ fn is_page_extension(ext: &str) -> bool {
             | "xhtml"
             | "shtml"
             | "php"
+            | "php3"
+            | "php4"
+            | "php5"
+            | "phtml"
             | "asp"
             | "aspx"
+            | "ashx"
+            | "asmx"
             | "jsp"
+            | "jspx"
             | "cfm"
             | "cgi"
             | "do"
             | "action"
+            | "pl"
+            | "py"
+            | "rb"
     )
 }
 
-fn with_mime_extension(name: String, ctype: &str) -> String {
-    let Some(ext) = mime_extension(ctype) else {
+fn with_extension(name: String, ext: Option<&str>) -> String {
+    let Some(ext) = ext else {
         return name;
     };
     let lower = name.to_ascii_lowercase();
@@ -5082,11 +5243,30 @@ fn with_mime_extension(name: String, ctype: &str) -> String {
     format!("{name}.{ext}")
 }
 
-fn download_filename(disposition_name: Option<&str>, final_url: &str, ctype: &str) -> String {
+fn download_filename(
+    disposition_name: Option<&str>,
+    final_url: &str,
+    ctype: &str,
+    path: &Path,
+) -> String {
     let base = disposition_name
         .map(str::to_string)
         .unwrap_or_else(|| download_name(final_url));
-    with_mime_extension(base, ctype)
+    let sniffed = (mime_extension(ctype).is_none() || truthy_binary_type(ctype))
+        .then(|| sniff_extension(&read_head(path, 4096)))
+        .flatten();
+    let ext = mime_extension(ctype).or(sniffed);
+    with_extension(base, ext)
+}
+
+fn truthy_binary_type(ctype: &str) -> bool {
+    let base = ctype.split(';').next().unwrap_or("").trim();
+    base.is_empty()
+        || base == "application/octet-stream"
+        || base == "binary/octet-stream"
+        || base == "application/download"
+        || base == "application/force-download"
+        || base == "application/unknown"
 }
 
 fn percent_of(size: u64, total: u64) -> Option<u8> {
@@ -5121,7 +5301,8 @@ fn icon_for(name: &str) -> &'static str {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "heic" | "avif" => "file-image",
         "mp4" | "mkv" | "webm" | "mov" | "avi" => "file-video",
         "mp3" | "flac" | "ogg" | "wav" | "m4a" | "opus" => "file-music",
-        "zip" | "tar" | "gz" | "xz" | "7z" | "rar" | "deb" | "apk" => "file-archive",
+        "zip" | "tar" | "gz" | "xz" | "7z" | "rar" | "deb" | "apk" | "jar" => "file-archive",
+        "torrent" => "download",
         _ => "file-text",
     }
 }
@@ -5145,11 +5326,14 @@ mod tests {
         assert!(headers.attachment);
         assert_eq!(headers.ctype, "application/x-bittorrent");
         assert_eq!(headers.filename.as_deref(), Some("Film 2160p.torrent"));
+        let body = dir.join("body");
+        fs::write(&body, b"d8:announce31:https://example.com/announce").unwrap();
         assert_eq!(
             download_filename(
                 headers.filename.as_deref(),
                 "https://toloka.to/download.php?id=1",
-                &headers.ctype
+                &headers.ctype,
+                &body
             ),
             "Film 2160p.torrent"
         );
@@ -5157,9 +5341,40 @@ mod tests {
             download_filename(
                 None,
                 "https://toloka.to/download.php?id=1",
-                "application/x-bittorrent"
+                "application/x-bittorrent",
+                &body
             ),
             "download.torrent"
+        );
+        assert_eq!(
+            download_filename(
+                None,
+                "https://example.com/download.php?id=1",
+                "application/octet-stream",
+                &body
+            ),
+            "download.torrent",
+            "generic MIME type still sniffs the torrent body"
+        );
+        fs::write(&body, b"%PDF-1.7\n").unwrap();
+        assert_eq!(
+            download_filename(
+                None,
+                "https://example.com/get.php?id=1",
+                "application/octet-stream",
+                &body
+            ),
+            "get.pdf"
+        );
+        fs::write(&body, b"PK\x03\x04word/document.xml").unwrap();
+        assert_eq!(
+            download_filename(
+                None,
+                "https://example.com/download.php?id=1",
+                "application/octet-stream",
+                &body
+            ),
+            "download.docx"
         );
         let _ = fs::remove_dir_all(&dir);
     }
@@ -5172,6 +5387,14 @@ mod tests {
         assert_eq!(icon_for("a.pdf"), "file-text");
         assert_eq!(icon_for("a.JPG"), "file-image");
         assert_eq!(icon_for("a.tar.gz"), "file-archive");
+        assert_eq!(icon_for("a.torrent"), "download");
+        assert_eq!(mime_extension("application/epub+zip"), Some("epub"));
+        assert_eq!(
+            mime_extension("application/vnd.android.package-archive; x=1"),
+            Some("apk")
+        );
+        assert_eq!(mime_extension("video/x-matroska"), Some("mkv"));
+        assert_eq!(mime_extension("text/csv"), Some("csv"));
     }
 
     #[test]

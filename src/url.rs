@@ -203,7 +203,7 @@ pub fn is_file_link(url: &str) -> bool {
     }
 }
 
-fn percent_decode(s: &str) -> String {
+fn percent_bytes(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -222,7 +222,11 @@ fn percent_decode(s: &str) -> String {
             i += 1;
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
+}
+
+fn percent_decode(s: &str) -> String {
+    String::from_utf8_lossy(&percent_bytes(s)).into_owned()
 }
 
 /// A safe file name, or empty when nothing usable is left.
@@ -310,17 +314,26 @@ fn disposition_param(param: &str, plain: &mut Option<String>, extended: &mut Opt
         let mut parts = value.splitn(3, '\'');
         let charset = parts.next().unwrap_or("").trim();
         let _lang = parts.next();
-        if let Some(encoded) = parts.next()
-            && (charset.eq_ignore_ascii_case("utf-8") || charset.eq_ignore_ascii_case("iso-8859-1"))
-        {
-            let decoded = percent_decode(encoded);
-            *extended = Some(
-                decoded
-                    .rsplit(['/', '\\'])
-                    .next()
-                    .unwrap_or(decoded.as_str())
-                    .to_string(),
-            );
+        if let Some(encoded) = parts.next() {
+            let bytes = percent_bytes(encoded);
+            let decoded = if charset.eq_ignore_ascii_case("iso-8859-1")
+                || charset.eq_ignore_ascii_case("latin1")
+            {
+                bytes.iter().map(|&b| char::from(b)).collect::<String>()
+            } else if charset.is_empty() || charset.eq_ignore_ascii_case("utf-8") {
+                String::from_utf8_lossy(&bytes).into_owned()
+            } else {
+                String::new()
+            };
+            if !decoded.is_empty() {
+                *extended = Some(
+                    decoded
+                        .rsplit(['/', '\\'])
+                        .next()
+                        .unwrap_or(decoded.as_str())
+                        .to_string(),
+                );
+            }
         }
     } else if key == "filename" {
         let raw = if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
