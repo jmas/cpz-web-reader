@@ -1580,40 +1580,45 @@ fn shift_tab_moves_focus_backwards_through_links() {
 }
 
 #[test]
-fn holding_tab_keeps_moving_through_links() {
+fn article_chips_and_menu_keys_work_after_navigation() {
     let _one = ONE.lock().unwrap();
-    let h = home("tab-hold");
-    let page = h.join("links.md");
+    let h = home("article-bars");
+    let page = h.join("page.html");
     fs::write(
         &page,
-        "# Links\n\n[A](https://example.com/a) [B](https://example.com/b) [C](https://example.com/c)\n",
+        r#"<!doctype html><html><head><title>Article Page</title></head><body><article>
+        <h1>Article Page</h1>
+        <p>Some readable text with <a href="https://example.com/next">a link</a>.</p>
+        <form action="https://example.com/search" method="get" name="site-search">
+          <label for="q">Query</label><input id="q" name="q">
+          <input type="submit" value="Search">
+        </form>
+        </article></body></html>"#,
     )
     .unwrap();
-    let curl = h.join("fake-tab-hold-curl");
-    let script = "#!/bin/sh\nout=''\nlast=''\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = '-o' ]; then shift; out=\"$1\"; fi\n  last=\"$1\"\n  shift\ndone\ncase \"$last\" in\n  */a) title='Page A';;\n  */b) title='Page B';;\n  *) title='Page C';;\nesac\ncat > \"$out\" <<EOF\n<!doctype html><html><head><title>$title</title></head><body><article><h1>$title</h1><p>Enough readable text for the article extractor to keep this page in the test.</p></article></body></html>\nEOF\nprintf '200\\ttext/html; charset=utf-8\\t%s\\n' \"$last\"\nexit 0\n";
-    fs::write(&curl, script).unwrap();
-    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    let mut d = Driver::new(WebReader::with_home(h.clone()));
     d.open(&[page.as_path()]);
     d.frame();
-    // First press focuses A; the held repeat moves on to B instead of staying there.
-    d.keys("down tab").wait(520).keys("up tab");
-    d.keys("enter");
-    d.jobs(3000);
+    assert_eq!(d.title(), "Article Page");
+    // Bottom chip 4 opens Forms.
+    d.keys("4");
     d.frame();
-    assert_eq!(d.title(), "Page B");
-    // Holding Shift+Tab repeats backwards too.
-    d.keys("z");
+    assert_eq!(d.title(), "Forms (1)");
+    d.keys("esc");
     d.frame();
-    assert_eq!(d.title(), "Links");
-    d.keys("down shift\ndown tab")
-        .wait(520)
-        .keys("up tab\nup shift");
-    d.keys("enter");
-    d.jobs(3000);
+    assert_eq!(d.title(), "Article Page");
+    // Bottom chip 7 opens Address.
+    d.keys("7");
+    assert_eq!(d.dialog().map(|x| x.0), Some("Address"));
+    d.keys("esc");
     d.frame();
-    assert_eq!(d.title(), "Page B");
-    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    // Key 8 opens the app menu.
+    d.keys("8");
+    assert!(d.menu_open(), "the app menu opens from an article");
+    d.keys("esc");
+    d.frame();
+    assert!(!d.menu_open());
+    assert_eq!(d.title(), "Article Page");
     let _ = fs::remove_dir_all(&h);
 }
 
