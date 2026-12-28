@@ -5,7 +5,7 @@ use gh0st_app::gfx::color::mix;
 use gh0st_app::gfx::font::Font;
 use gh0st_app::gfx::icon::{IconSize, draw as draw_icon};
 use gh0st_app::gfx::theme::Theme;
-use gh0st_app::gfx::{Canvas, Color, Rect};
+use gh0st_app::gfx::{Canvas, Color, Image, Rect};
 
 const INLINE_ICON: i32 = IconSize::Tiny as i32;
 const INLINE_ICON_GAP: i32 = 3;
@@ -961,6 +961,13 @@ pub fn rows_on_screen(lines: &[Line], first: usize, height: i32) -> usize {
     n.max(1)
 }
 
+fn inline_image(target: Option<LinkTarget>, inline_images: &[Option<Image>]) -> Option<&Image> {
+    match target {
+        Some(LinkTarget::Media(id)) => inline_images.get(id).and_then(|x| x.as_ref()),
+        _ => None,
+    }
+}
+
 /// Draws the rows of a layout in `r`. `x` is the text column's left edge.
 #[allow(clippy::too_many_arguments)]
 pub fn draw(
@@ -973,6 +980,7 @@ pub fn draw(
     scrollbar: bool,
     focus: Option<LinkTarget>,
     find: Option<(&str, usize)>,
+    inline_images: &[Option<Image>],
 ) -> usize {
     let mut y = r.y;
     let mut drawn = 0usize;
@@ -1013,14 +1021,21 @@ pub fn draw(
                         let sx = x + run.x;
                         let fg = if focused { t.c.bg } else { run.color };
                         if let Some(icon) = run.icon {
-                            draw_icon(
-                                c,
-                                icon,
-                                IconSize::Tiny,
-                                sx,
-                                y + (line.h - INLINE_ICON) / 2,
-                                fg,
-                            );
+                            if let Some(img) = inline_image(run.target, inline_images) {
+                                let slot = INLINE_ICON + 4;
+                                let ix = sx + (slot - img.w).max(0) / 2;
+                                let iy = y + (line.h - img.h).max(0) / 2;
+                                c.image(ix, iy, img);
+                            } else {
+                                draw_icon(
+                                    c,
+                                    icon,
+                                    IconSize::Tiny,
+                                    sx,
+                                    y + (line.h - INLINE_ICON) / 2,
+                                    fg,
+                                );
+                            }
                         }
                         if !run.text.is_empty() {
                             run.font.draw(c, sx, base, &run.text, fg);
@@ -1052,14 +1067,21 @@ pub fn draw(
                         let icon_fg = if focused { t.c.bg } else { t.c.accent };
                         let ix = sx + INLINE_CHIP_PAD;
                         if let Some(icon) = run.icon {
-                            draw_icon(
-                                c,
-                                icon,
-                                IconSize::Tiny,
-                                ix,
-                                y + (line.h - INLINE_ICON) / 2,
-                                icon_fg,
-                            );
+                            if let Some(img) = inline_image(run.target, inline_images) {
+                                let slot = INLINE_ICON + INLINE_CHIP_GAP;
+                                let px = ix + (slot - img.w).max(0) / 2;
+                                let py = y + (line.h - img.h).max(0) / 2;
+                                c.image(px, py, img);
+                            } else {
+                                draw_icon(
+                                    c,
+                                    icon,
+                                    IconSize::Tiny,
+                                    ix,
+                                    y + (line.h - INLINE_ICON) / 2,
+                                    icon_fg,
+                                );
+                            }
                         }
                         let tx = ix + INLINE_ICON + INLINE_CHIP_GAP;
                         if !run.text.is_empty() {
@@ -1255,6 +1277,45 @@ mod tests {
     }
 
     #[test]
+    fn inline_ico_images_replace_the_device_icon_in_chips() {
+        let t = Theme::default();
+        let doc = parse_markdown(
+            "![Site icon](https://example.com/icon.ico)",
+            Some("https://example.com/"),
+        );
+        let lay = layout(&doc, &t, 200);
+        let chip = lay.lines[0]
+            .runs
+            .iter()
+            .find(|r| r.chip)
+            .expect("media chip");
+        let img = Image {
+            w: 2,
+            h: 2,
+            px: vec![gh0st_app::gfx::color::rgb(255, 0, 0); 4],
+            alpha: vec![255; 4],
+        };
+        let r = Rect::new(0, 0, 200, 40);
+        let mut canvas = Canvas::new(200, 40);
+        canvas.clear(r, t.c.bg);
+        draw(
+            &mut canvas,
+            &t,
+            &lay.lines,
+            0,
+            0,
+            r,
+            false,
+            None,
+            None,
+            &[Some(img)],
+        );
+        let px = chip.x + INLINE_CHIP_PAD + (INLINE_ICON + INLINE_CHIP_GAP - 2) / 2;
+        let py = (lay.lines[0].h - 2) / 2;
+        assert_eq!(canvas.get(px, py), gh0st_app::gfx::color::rgb(255, 0, 0));
+    }
+
+    #[test]
     fn focused_links_are_drawn_inverted() {
         let t = Theme::default();
         let doc = parse_markdown("[link](https://example.com)", None);
@@ -1262,7 +1323,7 @@ mod tests {
         let r = Rect::new(0, 0, 200, 40);
         let mut plain = Canvas::new(200, 40);
         plain.clear(r, t.c.bg);
-        draw(&mut plain, &t, &lay.lines, 0, 0, r, false, None, None);
+        draw(&mut plain, &t, &lay.lines, 0, 0, r, false, None, None, &[]);
         let mut focused = Canvas::new(200, 40);
         focused.clear(r, t.c.bg);
         draw(
@@ -1275,6 +1336,7 @@ mod tests {
             false,
             Some(LinkTarget::Link(0)),
             None,
+            &[],
         );
         let accent = |c: &Canvas| c.pixels().iter().filter(|p| **p == t.c.accent).count();
         assert!(
@@ -1315,7 +1377,7 @@ mod tests {
         let r = Rect::new(0, 0, 500, 60);
         let mut canvas = Canvas::new(500, 60);
         canvas.clear(r, t.c.bg);
-        draw(&mut canvas, &t, &lay.lines, 0, 0, r, false, None, None);
+        draw(&mut canvas, &t, &lay.lines, 0, 0, r, false, None, None, &[]);
         let chip = chips[0];
         assert_eq!(canvas.get(chip.x, 1), mix(t.c.surface, t.c.border, 170));
         assert_eq!(canvas.get(chip.x + 1, 3), t.c.surface);
@@ -1332,6 +1394,7 @@ mod tests {
             false,
             Some(LinkTarget::Media(0)),
             None,
+            &[],
         );
         assert_eq!(focus_canvas.get(chip.x, 1), t.c.accent);
         assert_eq!(focus_canvas.get(chip.x + 1, 3), t.c.accent);
@@ -1397,6 +1460,7 @@ mod tests {
             false,
             Some(LinkTarget::Link(0)),
             None,
+            &[],
         );
         let space = line
             .runs

@@ -184,6 +184,7 @@ struct Article {
     images: Vec<ImageRef>,
     videos: Vec<VideoRef>,
     audios: Vec<VideoRef>,
+    inline_images: Vec<Option<Image>>,
     cached: bool,
     scroll: usize,
 }
@@ -257,6 +258,12 @@ struct ImageJob {
     temp: PathBuf,
 }
 
+struct IconJob {
+    id: Job,
+    url: String,
+    temp: PathBuf,
+}
+
 #[derive(Clone, Debug)]
 struct DownloadItem {
     name: String,
@@ -327,6 +334,7 @@ pub struct WebReader {
     image_error: Option<String>,
     image_meta: String,
     image_job: Option<ImageJob>,
+    icon_jobs: Vec<IconJob>,
     image_zoom: usize,
     image_pan: (i32, i32),
     image_drag: Option<(i32, i32)>,
@@ -408,6 +416,7 @@ impl WebReader {
             image_error: None,
             image_meta: String::new(),
             image_job: None,
+            icon_jobs: Vec::new(),
             image_zoom: 0,
             image_pan: (0, 0),
             image_drag: None,
@@ -843,6 +852,82 @@ impl WebReader {
     fn stop_link_hold(&mut self, cx: &mut Cx) {
         if let Some(hold) = self.link_hold.take() {
             cx.cancel(hold.timer);
+        }
+    }
+
+    fn preload_ico_images(&mut self, cx: &mut Cx) {
+        let Some(article) = self.article.as_ref() else {
+            return;
+        };
+        let referer = article.url.clone();
+        let urls: Vec<String> = article
+            .doc
+            .media
+            .iter()
+            .filter(|m| m.kind == MediaKind::Image && is_ico_url(&m.url))
+            .map(|m| m.url.clone())
+            .collect();
+        if urls.is_empty() {
+            return;
+        }
+        let _ = fs::create_dir_all(self.work_dir());
+        for url in urls {
+            let have = self.article.as_ref().is_some_and(|a| {
+                a.doc.media.iter().enumerate().any(|(i, m)| {
+                    m.kind == MediaKind::Image
+                        && m.url == url
+                        && a.inline_images.get(i).is_some_and(|x| x.is_some())
+                })
+            });
+            if have || self.icon_jobs.iter().any(|j| j.url == url) {
+                continue;
+            }
+            if let Some(bytes) = self.cache.get_image(&url) {
+                let mut changed = false;
+                if let Some(a) = self.article.as_mut() {
+                    let indices: Vec<usize> = a
+                        .doc
+                        .media
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, m)| m.kind == MediaKind::Image && m.url == url)
+                        .map(|(i, _)| i)
+                        .collect();
+                    for i in indices {
+                        if let Ok(img) = decode_image(&bytes, 16, 16) {
+                            a.inline_images[i] = Some(img);
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    self.layout.replace(None);
+                    continue;
+                }
+            }
+            if self.icon_jobs.len() >= 8 {
+                continue;
+            }
+            let temp = self.temp_path("ico");
+            let temp_s = temp.to_string_lossy().into_owned();
+            let mut args = self.request_args(
+                referer.as_deref(),
+                false,
+                Some("image/x-icon,image/vnd.microsoft.icon,image/*,*/*;q=0.8"),
+            );
+            args.extend([
+                "--max-time".into(),
+                "15".into(),
+                "--max-filesize".into(),
+                "1048576".into(),
+                "-o".into(),
+                temp_s,
+                "--".into(),
+                url.clone(),
+            ]);
+            let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+            let id = cx.spawn(&argv);
+            self.icon_jobs.push(IconJob { id, url, temp });
         }
     }
 
@@ -2398,6 +2483,7 @@ impl WebReader {
         };
         self.history.push(prev);
         self.forward.clear();
+        let inline_images: Vec<Option<Image>> = (0..doc.media.len()).map(|_| None).collect();
         self.article = Some(Article {
             url: None,
             title,
@@ -2408,6 +2494,7 @@ impl WebReader {
             images,
             videos,
             audios,
+            inline_images,
             cached: false,
             scroll: 0,
         });
@@ -2418,6 +2505,7 @@ impl WebReader {
         self.clear_find();
         self.view = View::Article;
         cx.recent(path);
+        self.preload_ico_images(cx);
     }
 
     /// Google News article links answer with a script shell. Post its id,
@@ -2729,6 +2817,7 @@ impl WebReader {
         if let Some(key) = cache_key.as_deref() {
             self.cache.put_page(key, &final_url, &ctype, bytes);
         }
+        let inline_images: Vec<Option<Image>> = (0..doc.media.len()).map(|_| None).collect();
         let article = Article {
             url: Some(final_url.clone()),
             title: title.clone(),
@@ -2739,6 +2828,7 @@ impl WebReader {
             images,
             videos,
             audios,
+            inline_images,
             cached,
             scroll: 0,
         };
@@ -2756,6 +2846,7 @@ impl WebReader {
         self.set_article(article);
         self.address = final_url;
         self.ensure_layout();
+        self.preload_ico_images(cx);
     }
 
     fn save_temp_as(&self, temp: &Path, name: &str) -> Result<PathBuf, String> {
@@ -2825,6 +2916,11 @@ impl WebReader {
             .copied()
             .unwrap_or(usize::MAX);
         let find = (!self.find_query.is_empty()).then_some((self.find_query.as_str(), find_line));
+        let inline = self
+            .article
+            .as_ref()
+            .map(|a| a.inline_images.as_slice())
+            .unwrap_or(&[]);
         layout::draw(
             ui.canvas(),
             &t,
@@ -2835,6 +2931,7 @@ impl WebReader {
             true,
             self.article_focus_link,
             find,
+            inline,
         );
     }
 
@@ -4108,6 +4205,42 @@ impl Page for WebReader {
             }
             return;
         }
+        if let Some(pos) = self.icon_jobs.iter().position(|j| j.id == job) {
+            if let JobEvent::Done(code) = event {
+                let j = self.icon_jobs.remove(pos);
+                let bytes = if code == Some(0) {
+                    read_capped(&j.temp, 1024 * 1024).ok()
+                } else {
+                    None
+                };
+                remove_job_file(&j.temp);
+                if let Some(bytes) = bytes {
+                    let mut changed = false;
+                    if let Some(a) = self.article.as_mut() {
+                        let indices: Vec<usize> = a
+                            .doc
+                            .media
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, m)| m.kind == MediaKind::Image && m.url == j.url)
+                            .map(|(i, _)| i)
+                            .collect();
+                        for i in indices {
+                            if let Ok(img) = decode_image(&bytes, 16, 16) {
+                                a.inline_images[i] = Some(img);
+                                changed = true;
+                            }
+                        }
+                    }
+                    if changed {
+                        self.cache.put_image(&j.url, &bytes);
+                        self.layout.replace(None);
+                        cx.redraw();
+                    }
+                }
+            }
+            return;
+        }
         if self.image_job.as_ref().is_some_and(|j| j.id == job) {
             if let JobEvent::Done(code) = event
                 && let Some(j) = self.image_job.take()
@@ -4260,6 +4393,9 @@ impl Page for WebReader {
             remove_job_file(&j.temp);
         }
         if let Some(j) = self.image_job.take() {
+            remove_job_file(&j.temp);
+        }
+        for j in self.icon_jobs.drain(..) {
             remove_job_file(&j.temp);
         }
         for (_, temp) in self.orphan_jobs.drain(..) {
@@ -4417,6 +4553,11 @@ fn entry_value(host: &str, at: Option<u64>) -> String {
         }
         None => host.to_string(),
     }
+}
+
+fn is_ico_url(url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    path.to_ascii_lowercase().ends_with(".ico")
 }
 
 fn add_content_images(images: &mut Vec<ImageRef>, doc: &Doc) {

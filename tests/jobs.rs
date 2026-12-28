@@ -1802,3 +1802,59 @@ fn duckduckgo_result_links_open_the_real_site() {
     );
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn ico_images_preload_and_render_inline_in_content() {
+    let _one = ONE.lock().unwrap();
+    let h = home("inline-ico");
+    let page = h.join("pics.html");
+    fs::write(
+        &page,
+        r#"<!doctype html><html><head><title>Pics</title></head><body><article>
+        <h1>Pics</h1><p>Some readable text around the site icon.</p>
+        <img src="https://example.com/icon.ico" alt="Site icon">
+        </article></body></html>"#,
+    )
+    .unwrap();
+    let ico_path = h.join("icon.ico");
+    let mut ico = vec![0u8, 0, 1, 0, 1, 0];
+    ico.extend_from_slice(&[2, 2, 0, 0, 1, 0, 32, 0]);
+    ico.extend_from_slice(&56u32.to_le_bytes());
+    ico.extend_from_slice(&22u32.to_le_bytes());
+    ico.extend_from_slice(&40u32.to_le_bytes());
+    ico.extend_from_slice(&2i32.to_le_bytes());
+    ico.extend_from_slice(&4i32.to_le_bytes());
+    ico.extend_from_slice(&1u16.to_le_bytes());
+    ico.extend_from_slice(&32u16.to_le_bytes());
+    ico.extend_from_slice(&0u32.to_le_bytes());
+    ico.extend_from_slice(&[0u8; 20]);
+    ico.extend_from_slice(&[255, 0, 0, 255, 0, 0, 0, 0]);
+    ico.extend_from_slice(&[0, 0, 255, 255, 0, 255, 0, 255]);
+    fs::write(&ico_path, &ico).unwrap();
+    let log = h.join("calls.txt");
+    let curl = h.join("fake-ico-curl");
+    let script = format!(
+        "#!/bin/sh\nout=''\nlast=''\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = '-o' ]; then shift; out=\"$1\"; fi\n  last=\"$1\"\n  shift\ndone\nprintf '%s\\n' \"$last\" >> '{log}'\ncp '{ico}' \"$out\"\nexit 0\n",
+        log = log.display(),
+        ico = ico_path.display()
+    );
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.open(&[page.as_path()]);
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Pics");
+    let calls = fs::read_to_string(&log).unwrap();
+    assert!(
+        calls.lines().any(|l| l == "https://example.com/icon.ico"),
+        "{calls}"
+    );
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    // The cached ICO still opens in the viewer.
+    d.keys("tab\nenter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Site icon");
+    let _ = fs::remove_dir_all(&h);
+}
