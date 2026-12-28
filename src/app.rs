@@ -13,7 +13,7 @@ use gh0st_app::codes;
 use gh0st_app::gfx::theme::Theme;
 use gh0st_app::gfx::{Image, Rect};
 use gh0st_app::prelude::*;
-use gh0st_app::{Pick, PickSpec};
+use gh0st_app::{KeyState, Pick, PickSpec, RawKey};
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io::Read;
@@ -222,6 +222,11 @@ struct PendingSearch {
     post: Option<String>,
 }
 
+struct LinkHold {
+    timer: Timer,
+    wait: u8,
+}
+
 struct PageMeta {
     final_url: String,
     ctype: String,
@@ -273,6 +278,7 @@ pub struct WebReader {
     layout: RefCell<Option<(i32, Layout)>>,
     link_rects: RefCell<Vec<(Rect, LinkTarget)>>,
     article_focus_link: Option<LinkTarget>,
+    link_hold: Option<LinkHold>,
     pending_search: Option<PendingSearch>,
     pending_image_save: Option<String>,
     find_query: String,
@@ -352,6 +358,7 @@ impl WebReader {
             layout: RefCell::new(None),
             link_rects: RefCell::new(Vec::new()),
             article_focus_link: None,
+            link_hold: None,
             pending_search: None,
             pending_image_save: None,
             find_query: String::new(),
@@ -814,6 +821,21 @@ impl WebReader {
         };
         self.article_focus_link = Some(target);
         self.scroll_to(line.saturating_sub(1));
+    }
+
+    fn start_tab_hold(&mut self, cx: &mut Cx) {
+        self.focus_link(1);
+        if self.link_hold.is_none() {
+            let timer = cx.every(50);
+            self.link_hold = Some(LinkHold { timer, wait: 9 });
+        }
+        cx.redraw();
+    }
+
+    fn stop_link_hold(&mut self, cx: &mut Cx) {
+        if let Some(hold) = self.link_hold.take() {
+            cx.cancel(hold.timer);
+        }
     }
 
     fn activate_target(&mut self, target: LinkTarget, cx: &mut Cx) {
@@ -3507,11 +3529,7 @@ impl Page for WebReader {
                     .keys("Shift+Tab")
                     .enabled(self.article_links() > 0),
             );
-            c.add(
-                Command::action(CMD_NEXT_LINK, "Next link")
-                    .keys("tab")
-                    .enabled(self.article_links() > 0),
-            );
+            c.add(Command::action(CMD_NEXT_LINK, "Next link").enabled(self.article_links() > 0));
             c.add(
                 Command::action(CMD_OPEN_FOCUSED_LINK, "Open focused link or media")
                     .enabled(self.article_focus_link.is_some()),
@@ -3750,6 +3768,20 @@ impl Page for WebReader {
         }
     }
 
+    fn raw_keys(&self) -> bool {
+        self.link_hold.is_some()
+    }
+
+    fn raw(&mut self, key: &RawKey, cx: &mut Cx) {
+        if key.code == codes::TAB && key.state == KeyState::Release {
+            self.stop_link_hold(cx);
+        }
+    }
+
+    fn covered(&mut self, cx: &mut Cx) {
+        self.stop_link_hold(cx);
+    }
+
     fn key(&mut self, key: Key, cx: &mut Cx) {
         match &self.view {
             View::Start => {
@@ -3771,7 +3803,7 @@ impl Page for WebReader {
                 }
                 Key::Up => self.scroll_by(-(SCROLL_LINES as isize)),
                 Key::Down => self.scroll_by(SCROLL_LINES as isize),
-                Key::Tab => self.focus_link(1),
+                Key::Tab => self.start_tab_hold(cx),
                 Key::Enter => self.open_focused_link(cx),
                 Key::Other(codes::PAGEUP) => self.scroll_by(-(self.page_lines() as isize)),
                 Key::Other(codes::PAGEDOWN) => self.scroll_by(self.page_lines() as isize),
@@ -3856,6 +3888,7 @@ impl Page for WebReader {
     }
 
     fn back(&mut self, cx: &mut Cx) -> bool {
+        self.stop_link_hold(cx);
         let out = match &self.view {
             View::Start => !self.go_back(),
             View::Loading => {
@@ -4100,6 +4133,26 @@ impl Page for WebReader {
     }
 
     fn timer(&mut self, timer: Timer, cx: &mut Cx) {
+        if self.link_hold.as_ref().is_some_and(|h| h.timer == timer) {
+            if !matches!(self.view, View::Article) {
+                self.stop_link_hold(cx);
+                return;
+            }
+            let fire = if let Some(hold) = self.link_hold.as_mut() {
+                if hold.wait > 0 {
+                    hold.wait -= 1;
+                    false
+                } else {
+                    true
+                }
+            } else {
+                false
+            };
+            if fire {
+                self.focus_link(1);
+                cx.redraw();
+            }
+        }
         if self.progress_timer == Some(timer) {
             if self.nav_job.is_none() && self.image_job.is_none() && self.dl_job.is_none() {
                 cx.cancel(timer);
@@ -4113,6 +4166,7 @@ impl Page for WebReader {
     }
 
     fn stop(&mut self, cx: &mut Cx) {
+        self.stop_link_hold(cx);
         if let Some(t) = self.progress_timer.take() {
             cx.cancel(t);
         }
