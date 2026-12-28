@@ -57,6 +57,10 @@ pub enum Block {
     },
     Quote(Vec<Inline>),
     Code(String),
+    Table {
+        header: bool,
+        rows: Vec<Vec<Vec<Inline>>>,
+    },
     Rule,
 }
 
@@ -93,6 +97,16 @@ impl Doc {
                     push(format!("{marker} {text}"));
                 }
                 Block::Code(code) => push(code.clone()),
+                Block::Table { rows, .. } => {
+                    for row in rows {
+                        let text = row
+                            .iter()
+                            .map(|cell| cell.iter().map(|s| s.text.as_str()).collect::<String>())
+                            .collect::<Vec<_>>()
+                            .join(" · ");
+                        push(text);
+                    }
+                }
                 Block::Rule => {}
             }
         }
@@ -104,6 +118,11 @@ impl Doc {
         self.blocks.iter().all(|b| match b {
             Block::Rule => true,
             Block::Code(s) => s.trim().is_empty(),
+            Block::Table { rows, .. } => rows
+                .iter()
+                .flatten()
+                .flatten()
+                .all(|s| s.text.trim().is_empty()),
             Block::Heading { spans, .. }
             | Block::Paragraph(spans)
             | Block::ListItem { spans, .. }
@@ -194,6 +213,34 @@ pub fn parse_markdown(src: &str, base: Option<&str>) -> Doc {
             i += 1;
             continue;
         }
+        if let Some(first_cells) = table_row(trimmed) {
+            let mut raw_rows = vec![first_cells];
+            let mut j = i + 1;
+            let header = j < lines.len() && table_separator(lines[j].trim(), raw_rows[0].len());
+            if header {
+                j += 1;
+            }
+            while j < lines.len() {
+                let Some(cells) = table_row(lines[j].trim()) else {
+                    break;
+                };
+                raw_rows.push(cells);
+                j += 1;
+            }
+            let cols = raw_rows.iter().map(Vec::len).max().unwrap_or(0);
+            let rows: Vec<Vec<Vec<Inline>>> = raw_rows
+                .into_iter()
+                .map(|mut row| {
+                    row.resize(cols, String::new());
+                    row.into_iter()
+                        .map(|cell| parse_inline(&cell, base, &mut doc.links, &mut doc.media))
+                        .collect()
+                })
+                .collect();
+            doc.blocks.push(Block::Table { header, rows });
+            i = j;
+            continue;
+        }
         let mut text = String::new();
         while i < lines.len() {
             let l = lines[i];
@@ -224,6 +271,46 @@ pub fn parse_markdown(src: &str, base: Option<&str>) -> Doc {
         }
     }
     doc
+}
+
+fn table_row(line: &str) -> Option<Vec<String>> {
+    let line = line.trim();
+    if !line.starts_with('|') || !line.ends_with('|') || line.len() < 2 {
+        return None;
+    }
+    let inner = &line[1..line.len() - 1];
+    let mut cells = Vec::new();
+    let mut cur = String::new();
+    let mut chars = inner.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(next) = chars.next() {
+                cur.push(next);
+            }
+        } else if c == '|' {
+            cells.push(cur.trim().to_string());
+            cur.clear();
+        } else {
+            cur.push(c);
+        }
+    }
+    cells.push(cur.trim().to_string());
+    Some(cells)
+}
+
+fn table_separator(line: &str, cols: usize) -> bool {
+    let Some(cells) = table_row(line) else {
+        return false;
+    };
+    if cells.len() != cols || cells.is_empty() {
+        return false;
+    }
+    cells.iter().all(|c| {
+        let c = c.trim();
+        let c = c.strip_prefix(':').unwrap_or(c);
+        let c = c.strip_suffix(':').unwrap_or(c);
+        !c.is_empty() && c.chars().all(|ch| ch == '-')
+    })
 }
 
 fn fence_of(s: &str) -> Option<&'static str> {
@@ -743,6 +830,26 @@ mod tests {
         assert!(text.contains("Logo"), "{text}");
         assert!(!text.contains("[Image"), "{text}");
         assert!(!text.contains("edit"));
+    }
+
+    #[test]
+    fn parses_pipe_tables() {
+        let doc = parse_markdown(
+            "Intro\n\n| Name | Year |\n| --- | :---: |\n| Rust | 2015 |\n| Go | 2009 |\n",
+            Some("https://e.test/"),
+        );
+        assert_eq!(doc.blocks.len(), 2, "{:?}", doc.blocks);
+        match &doc.blocks[1] {
+            Block::Table { header, rows } => {
+                assert!(header);
+                assert_eq!(rows.len(), 3);
+                let first: String = rows[0][0].iter().map(|s| s.text.as_str()).collect();
+                assert_eq!(first, "Name");
+                let last: String = rows[2][1].iter().map(|s| s.text.as_str()).collect();
+                assert_eq!(last, "2009");
+            }
+            other => panic!("not a table: {other:?}"),
+        }
     }
 
     #[test]

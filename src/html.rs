@@ -183,6 +183,7 @@ fn convert_html(html: &str, base: Option<&str>, full: bool) -> (String, String) 
         base,
         out: String::new(),
         full,
+        chrome: false,
     };
     for &c in &dom.nodes[root].children {
         r.node(c);
@@ -509,6 +510,25 @@ fn readable_stats(md: &str) -> (usize, usize, usize) {
                 }
                 continue;
             }
+            Block::Table { rows, .. } => {
+                for row in rows {
+                    let text: String = row
+                        .iter()
+                        .flatten()
+                        .filter(|s| s.style.media.is_none())
+                        .map(|s| s.text.as_str())
+                        .collect();
+                    let n = text.trim().chars().count();
+                    if n > 0 {
+                        longest = longest.max(n);
+                        if n >= 90 {
+                            substantial += 1;
+                        }
+                        total += n;
+                    }
+                }
+                continue;
+            }
             Block::Rule => continue,
         };
         let text: String = spans
@@ -700,6 +720,7 @@ struct Render<'a> {
     base: Option<&'a str>,
     out: String,
     full: bool,
+    chrome: bool,
 }
 
 impl Render<'_> {
@@ -760,7 +781,26 @@ impl Render<'_> {
             | "track" | "map" | "object" | "embed" | "input" | "select" | "option" | "textarea" => {
             }
             "form" | "nav" | "header" | "footer" | "aside" => {
-                if self.full {
+                if self.full && !self.chrome {
+                    let mut sub = Render {
+                        dom: self.dom,
+                        base: self.base,
+                        out: String::new(),
+                        full: true,
+                        chrome: true,
+                    };
+                    sub.inline_children(id);
+                    let inner = sub.out.trim();
+                    if !inner.is_empty() {
+                        self.block();
+                        for line in inner.lines() {
+                            self.out.push_str("> ");
+                            self.out.push_str(line.trim_end());
+                            self.out.push('\n');
+                        }
+                        self.block();
+                    }
+                } else if self.full {
                     self.block();
                     self.inline_children(id);
                     self.block();
@@ -908,6 +948,7 @@ impl Render<'_> {
                             base: self.base,
                             out: String::new(),
                             full: self.full,
+                            chrome: self.chrome,
                         };
                         sub.inline_children(id);
                         let label = collapse(&sub.out);
@@ -926,6 +967,7 @@ impl Render<'_> {
                     base: self.base,
                     out: String::new(),
                     full: self.full,
+                    chrome: self.chrome,
                 };
                 sub.inline_children(id);
                 let inner = sub.out.trim().to_string();
@@ -1014,7 +1056,7 @@ impl Render<'_> {
 
     fn table(&mut self, id: usize) {
         let rows = self.dom.nodes[id].children.clone();
-        self.block();
+        let mut table: Vec<Vec<String>> = Vec::new();
         for c in rows {
             if self.dom.nodes[c].tag != "tr" {
                 continue;
@@ -1031,16 +1073,36 @@ impl Render<'_> {
                     base: self.base,
                     out: String::new(),
                     full: self.full,
+                    chrome: self.chrome,
                 };
                 sub.inline_children(cell);
-                let text = sub.out.trim().to_string();
-                if !text.is_empty() {
-                    row.push(text);
-                }
+                let text = collapse(&sub.out).replace('|', "\\|");
+                row.push(text);
             }
             if !row.is_empty() {
-                self.out.push_str("- ");
-                self.out.push_str(&row.join(" · "));
+                table.push(row);
+            }
+        }
+        if table.is_empty() {
+            return;
+        }
+        let cols = table.iter().map(Vec::len).max().unwrap_or(1).max(1);
+        self.block();
+        for (ri, row) in table.iter().enumerate() {
+            self.out.push('|');
+            for ci in 0..cols {
+                self.out.push(' ');
+                if let Some(cell) = row.get(ci) {
+                    self.out.push_str(cell);
+                }
+                self.out.push_str(" |");
+            }
+            self.out.push('\n');
+            if ri == 0 {
+                self.out.push('|');
+                for _ in 0..cols {
+                    self.out.push_str(" --- |");
+                }
                 self.out.push('\n');
             }
         }
@@ -1412,7 +1474,8 @@ mod tests {
         assert!(md.contains("Hello **world** and [more](https://example.com/more/info.html)."));
         assert!(md.contains("- One\n- Two"), "{md}");
         assert!(md.contains("```\nlet x = 1;\n```"));
-        assert!(md.contains("- Name · Year"), "{md}");
+        assert!(md.contains("| Name | Year |"), "{md}");
+        assert!(md.contains("| Rust | 2015 |"), "{md}");
         assert!(!md.contains("Sign in"));
         assert!(!md.contains("alert"));
         assert!(!md.contains("Copyright"));

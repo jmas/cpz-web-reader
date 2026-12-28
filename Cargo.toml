@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 gh0st-app = { git = "https://github.com/therezor/CardPuterZeroOS", branch = "sdk-v1" }
+gh0st-ui = { git = "https://github.com/therezor/CardPuterZeroOS", branch = "sdk-v1" }
 # Readability extraction and HTML to Markdown for real pages: the same
 # algorithm Firefox Reader View uses, in pure Rust.
 dom_smoothie = "0.20"

@@ -24,6 +24,10 @@ const APP_ICON: &str = "globe";
 const KEY_ADDRESS: &str = "cpz-web-reader.address";
 const KEY_LANGUAGE: &str = "cpz-web-reader.language";
 const KEY_CONTENT: &str = "cpz-web-reader.content";
+const KEY_TEXT_SIZE: &str = "cpz-web-reader.text_size";
+const TEXT_SIZE_NAMES: [&str; 3] = ["Small", "Normal", "Large"];
+const TEXT_SIZE_CODES: [&str; 3] = ["small", "normal", "large"];
+const DEFAULT_TEXT_SIZE_INDEX: usize = 1;
 const CONTENT_NAMES: [&str; 2] = ["Reader", "Full page"];
 const CONTENT_CODES: [&str; 2] = ["reader", "full"];
 const DEFAULT_CONTENT_INDEX: usize = 1;
@@ -124,6 +128,7 @@ const CMD_COPY_TEXT: u32 = 54;
 const CMD_LANGUAGE: u32 = 55;
 const CMD_CONTENT: u32 = 56;
 const CMD_PREV_LINK: u32 = 57;
+const CMD_TEXT_SIZE: u32 = 58;
 
 /// Zoom steps relative to the fitted size.
 const ZOOMS: [f32; 8] = [1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0];
@@ -273,6 +278,7 @@ pub struct WebReader {
     address: String,
     language: usize,
     content_mode: usize,
+    text_size: usize,
     scroll: Cell<usize>,
     visible_h: Cell<i32>,
     layout: RefCell<Option<(i32, Layout)>>,
@@ -353,6 +359,7 @@ impl WebReader {
             address: String::new(),
             language: DEFAULT_LANGUAGE_INDEX,
             content_mode: DEFAULT_CONTENT_INDEX,
+            text_size: DEFAULT_TEXT_SIZE_INDEX,
             scroll: Cell::new(0),
             visible_h: Cell::new(120),
             layout: RefCell::new(None),
@@ -642,7 +649,8 @@ impl WebReader {
         }
         let mut cache = self.layout.borrow_mut();
         if let Some(a) = &self.article {
-            *cache = Some((self.width, layout::layout(&a.doc, &self.theme, self.width)));
+            let theme = self.reading_theme();
+            *cache = Some((self.width, layout::layout(&a.doc, &theme, self.width)));
         } else {
             *cache = None;
         }
@@ -669,7 +677,7 @@ impl WebReader {
     }
 
     fn page_lines(&self) -> usize {
-        (self.visible_h.get() / self.theme.m.text_h.max(1)).max(1) as usize
+        (self.visible_h.get() / self.reading_theme().m.text_h.max(1)).max(1) as usize
     }
 
     fn reload_downloads(&mut self) {
@@ -820,7 +828,7 @@ impl WebReader {
             (targets[idx].1, targets[idx].0)
         };
         self.article_focus_link = Some(target);
-        self.scroll_to(line.saturating_sub(1));
+        self.reveal_line(line);
     }
 
     fn start_tab_hold(&mut self, cx: &mut Cx) {
@@ -969,7 +977,7 @@ impl WebReader {
             cx.toast("No matches");
         } else {
             let line = self.find_matches[0];
-            self.scroll_to(line.saturating_sub(1));
+            self.reveal_line(line);
         }
     }
 
@@ -981,7 +989,7 @@ impl WebReader {
         self.find_pos = (self.find_pos as isize + by).rem_euclid(n) as usize;
         self.update_find_label();
         let line = self.find_matches[self.find_pos];
-        self.scroll_to(line.saturating_sub(1));
+        self.reveal_line(line);
     }
 
     fn clear_find_command(&mut self) {
@@ -1414,6 +1422,29 @@ impl WebReader {
         self.forward.clear();
         self.show_start();
         self.sync_progress(cx);
+    }
+
+    /// Scrolls only when the line is not comfortably inside the screen,
+    /// leaving it about a third of a screen from the top instead of jumping
+    /// everything to the first row.
+    fn reveal_line(&mut self, line: usize) {
+        self.ensure_layout();
+        let visible = self.visible_h.get().max(1);
+        let (first, end) = {
+            let cache = self.layout.borrow();
+            let Some((_, lay)) = &*cache else {
+                return;
+            };
+            let first = layout::clamp_first(&lay.lines, visible, self.scroll.get());
+            let end = first + layout::rows_on_screen(&lay.lines, first, visible);
+            (first, end)
+        };
+        if line > first && line + 1 < end {
+            return;
+        }
+        let rows = (visible / self.reading_theme().m.text_h.max(1)).max(1) as usize;
+        let offset = (rows / 3).max(1);
+        self.scroll_to(line.saturating_sub(offset));
     }
 
     fn scroll_to(&mut self, v: usize) {
@@ -1940,6 +1971,46 @@ impl WebReader {
                 self.begin_navigate(url, false, true, cx);
             }
         }
+    }
+
+    fn change_text_size(&mut self, step: Step, cx: &mut Cx) {
+        let n = TEXT_SIZE_NAMES.len();
+        let next = match step {
+            Step::Prev => (self.text_size + n - 1) % n,
+            Step::Next | Step::Run => (self.text_size + 1) % n,
+            Step::Nth(i) => i.min(n - 1),
+            _ => self.text_size,
+        };
+        if next != self.text_size {
+            self.text_size = next;
+            cx.settings().set_str(KEY_TEXT_SIZE, TEXT_SIZE_CODES[next]);
+            self.layout.replace(None);
+            cx.toast(&format!("Text size: {}", TEXT_SIZE_NAMES[next]));
+        }
+    }
+
+    fn reading_theme(&self) -> Theme {
+        let mut t = self.theme;
+        match self.text_size {
+            0 => {
+                t.f.body = &gh0st_ui::font::SANS_15;
+                t.f.body_bold = &gh0st_ui::font::SANS_15_BOLD;
+                t.f.title = &gh0st_ui::font::SANS_17_BOLD;
+                t.m.text_h = 18;
+                t.m.head_h = 22;
+                t.m.note_h = 16;
+            }
+            2 => {
+                t.f.body = &gh0st_ui::font::SANS_19_BOLD;
+                t.f.body_bold = &gh0st_ui::font::SANS_19_BOLD;
+                t.f.title = &gh0st_ui::font::SANS_26_BOLD;
+                t.m.text_h = 25;
+                t.m.head_h = 30;
+                t.m.note_h = 22;
+            }
+            _ => {}
+        }
+        t
     }
 
     fn copy_page_text(&mut self, cx: &mut Cx) {
@@ -2742,7 +2813,16 @@ impl WebReader {
         let Some((_, lay)) = &*cache else {
             return;
         };
-        let first = layout::clamp_first(&lay.lines, r.h, self.scroll.get());
+        let mut first = layout::clamp_first(&lay.lines, r.h, self.scroll.get());
+        loop {
+            let rows = layout::rows_on_screen(&lay.lines, first, r.h);
+            let end = first + rows;
+            if end < lay.lines.len() && end > first + 1 && lay.lines[end - 1].keep_with_next {
+                first += 1;
+                continue;
+            }
+            break;
+        }
         if first != self.scroll.get() {
             self.scroll.set(first);
         }
@@ -3153,6 +3233,11 @@ impl Page for WebReader {
         {
             self.content_mode = i;
         }
+        if let Some(code) = cx.settings().get_str(KEY_TEXT_SIZE)
+            && let Some(i) = TEXT_SIZE_CODES.iter().position(|c| *c == code)
+        {
+            self.text_size = i;
+        }
         self.bookmarks = self.load_entries("bookmarks.txt");
         self.history_log = self.load_entries("history.txt");
         self.bookmarks_list.set_len(self.bookmarks.len());
@@ -3347,6 +3432,10 @@ impl Page for WebReader {
                 CONTENT_NAMES[self.content_mode],
             )
             .options(CONTENT_NAMES),
+        );
+        c.add(
+            Command::choice(CMD_TEXT_SIZE, "Text size", TEXT_SIZE_NAMES[self.text_size])
+                .options(TEXT_SIZE_NAMES),
         );
         c.add(
             Command::action(CMD_OPEN_CLIPBOARD, "Open clipboard URL")
@@ -3594,6 +3683,7 @@ impl Page for WebReader {
             CMD_COPY_TEXT => self.copy_page_text(cx),
             CMD_LANGUAGE => self.change_language(_step, cx),
             CMD_CONTENT => self.change_content(_step, cx),
+            CMD_TEXT_SIZE => self.change_text_size(_step, cx),
             CMD_OPEN_CLIPBOARD => self.open_clipboard_url(cx),
             CMD_BACK => {
                 self.go_back();
@@ -4802,6 +4892,17 @@ mod tests {
         );
         assert!(unwrap_search_redirect("https://news.ycombinator.com/").is_none());
         assert!(unwrap_search_redirect("https://example.com/l/?uddg=https%3A%2F%2Fx").is_none());
+    }
+
+    #[test]
+    fn text_size_setting_changes_reading_metrics() {
+        let mut w = WebReader::with_home(std::env::temp_dir());
+        w.theme = Theme::default();
+        let normal = w.reading_theme().m.text_h;
+        w.text_size = 0;
+        assert!(w.reading_theme().m.text_h < normal);
+        w.text_size = 2;
+        assert!(w.reading_theme().m.text_h > normal);
     }
 
     #[test]

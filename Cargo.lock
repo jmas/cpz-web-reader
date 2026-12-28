@@ -99,6 +99,7 @@ version = "0.2.2"
 dependencies = [
  "dom_smoothie",
  "gh0st-app",
+ "gh0st-ui",
  "image-webp",
  "jpeg-decoder",
 ]

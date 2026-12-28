@@ -1,6 +1,6 @@
 //! Lays a document out into rows of styled text for a panel width.
 
-use crate::markdown::{Block, Doc, Inline, MediaKind};
+use crate::markdown::{Block, Doc, Inline, MediaKind, Style};
 use gh0st_app::gfx::color::mix;
 use gh0st_app::gfx::font::Font;
 use gh0st_app::gfx::icon::{IconSize, draw as draw_icon};
@@ -39,7 +39,7 @@ pub enum Kind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CardFrame {
-    pub target: LinkTarget,
+    pub target: Option<LinkTarget>,
     pub left: i32,
     pub width: i32,
     pub first: bool,
@@ -53,6 +53,7 @@ pub struct Line {
     pub bar: bool,
     pub kind: Kind,
     pub card: Option<CardFrame>,
+    pub keep_with_next: bool,
 }
 
 pub struct Layout {
@@ -100,13 +101,28 @@ pub fn layout(doc: &Doc, t: &Theme, width: i32) -> Layout {
     let width = width.max(40);
     let mut lines: Vec<Line> = Vec::new();
     let mut prev_list = false;
+    let mut prev_heading = false;
+    let mut prev_code = false;
+    let mut prev_table = false;
     let mut first = true;
     for block in &doc.blocks {
         let is_list_item = matches!(block, Block::ListItem { .. });
+        let heading_level = match block {
+            Block::Heading { level, .. } => Some(*level),
+            _ => None,
+        };
+        let is_code = matches!(block, Block::Code(_));
+        let is_table = matches!(block, Block::Table { .. });
         let gap = if first {
             0
         } else if is_list_item && prev_list {
             2
+        } else if prev_heading {
+            3
+        } else if let Some(level) = heading_level {
+            if level <= 2 { 12 } else { 9 }
+        } else if prev_code || prev_table || is_code || is_table {
+            t.m.block_gap.max(4) + 2
         } else {
             t.m.block_gap.max(4)
         };
@@ -115,16 +131,21 @@ pub fn layout(doc: &Doc, t: &Theme, width: i32) -> Layout {
         }
         first = false;
         prev_list = is_list_item;
+        prev_heading = heading_level.is_some();
+        prev_code = is_code;
+        prev_table = is_table;
         match block {
             Block::Heading { level, spans } => {
-                let font = if *level == 1 {
-                    t.f.title
-                } else {
-                    t.f.body_bold
+                let (font, h) = match *level {
+                    1 => (t.f.title, t.m.head_h),
+                    2 => (t.f.title, (t.m.head_h - 2).max(t.m.text_h)),
+                    _ => (t.f.body_bold, t.m.text_h),
                 };
-                let h = if *level == 1 { t.m.head_h } else { t.m.text_h };
                 let words = words(spans, t, Mode::Heading(*level), None);
                 let mut ls = flow(words, font, h, 0, 0, width, false, Kind::Text, None, t);
+                for line in &mut ls {
+                    line.keep_with_next = true;
+                }
                 lines.append(&mut ls);
             }
             Block::Paragraph(spans) => {
@@ -150,9 +171,9 @@ pub fn layout(doc: &Doc, t: &Theme, width: i32) -> Layout {
                     words,
                     t.f.body,
                     t.m.text_h,
-                    7,
-                    7,
-                    width,
+                    9,
+                    9,
+                    width - 2,
                     true,
                     Kind::Text,
                     None,
@@ -171,7 +192,7 @@ pub fn layout(doc: &Doc, t: &Theme, width: i32) -> Layout {
                     color: t.c.accent,
                     width: t.f.body_bold.measure(marker),
                 };
-                let indent = 4 + i32::from(*depth) * 10;
+                let indent = 4 + i32::from(*depth) * 12;
                 let cont = indent + prefix.width + 4;
                 let words = words(spans, t, Mode::Paragraph, None);
                 let mut ls = flow(
@@ -189,17 +210,25 @@ pub fn layout(doc: &Doc, t: &Theme, width: i32) -> Layout {
                 lines.append(&mut ls);
             }
             Block::Code(text) => {
-                let code_w = width.saturating_sub(8).max(20);
+                let code_w = width.saturating_sub(16).max(20);
+                let mut block_lines: Vec<Line> = Vec::new();
                 for raw in text.split('\n') {
                     let line = raw.trim_end_matches('\r').trim_end();
                     if line.trim().is_empty() {
-                        lines.push(gap_line((t.m.note_h / 2).max(6)));
+                        block_lines.push(Line {
+                            runs: Vec::new(),
+                            h: (t.m.note_h / 2).max(6),
+                            bar: false,
+                            kind: Kind::Code,
+                            card: None,
+                            keep_with_next: false,
+                        });
                         continue;
                     }
                     for chunk in t.f.mono.wrap_chars(line, code_w) {
-                        lines.push(Line {
+                        block_lines.push(Line {
                             runs: vec![Run {
-                                x: 4,
+                                x: 7,
                                 text: chunk,
                                 font: t.f.mono,
                                 color: t.c.fg,
@@ -211,9 +240,24 @@ pub fn layout(doc: &Doc, t: &Theme, width: i32) -> Layout {
                             bar: false,
                             kind: Kind::Code,
                             card: None,
+                            keep_with_next: false,
                         });
                     }
                 }
+                let n = block_lines.len();
+                for (i, line) in block_lines.iter_mut().enumerate() {
+                    line.card = Some(CardFrame {
+                        target: None,
+                        left: 0,
+                        width,
+                        first: i == 0,
+                        last: i + 1 == n,
+                    });
+                }
+                lines.append(&mut block_lines);
+            }
+            Block::Table { header, rows } => {
+                lines.append(&mut table_lines(*header, rows, t, width));
             }
             Block::Rule => {
                 lines.push(Line {
@@ -222,6 +266,7 @@ pub fn layout(doc: &Doc, t: &Theme, width: i32) -> Layout {
                     bar: false,
                     kind: Kind::Rule,
                     card: None,
+                    keep_with_next: false,
                 });
             }
         }
@@ -233,6 +278,66 @@ pub fn layout(doc: &Doc, t: &Theme, width: i32) -> Layout {
     Layout { lines, height }
 }
 
+fn table_lines(header: bool, rows: &[Vec<Vec<Inline>>], t: &Theme, width: i32) -> Vec<Line> {
+    let mut out: Vec<Line> = Vec::new();
+    let mut prev_row = false;
+    for (ri, row) in rows.iter().enumerate() {
+        if prev_row {
+            out.push(gap_line(2));
+        }
+        prev_row = true;
+        let mut spans: Vec<Inline> = Vec::new();
+        for (ci, cell) in row.iter().enumerate() {
+            if ci > 0 {
+                spans.push(Inline {
+                    text: " · ".to_string(),
+                    style: Style::default(),
+                });
+            }
+            for sp in cell {
+                let mut sp = sp.clone();
+                if header || ci == 0 {
+                    sp.style.bold = true;
+                }
+                spans.push(sp);
+            }
+        }
+        let words = words(&spans, t, Mode::Paragraph, None);
+        let mut ls = flow(
+            words,
+            t.f.body,
+            t.m.text_h,
+            6,
+            6,
+            width - 6,
+            false,
+            Kind::Text,
+            None,
+            t,
+        );
+        let text_lines: Vec<usize> = ls
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.kind == Kind::Text && l.card.is_none())
+            .map(|(i, _)| i)
+            .collect();
+        if let (Some(&first_i), Some(&last_i)) = (text_lines.first(), text_lines.last()) {
+            for &i in &text_lines {
+                ls[i].card = Some(CardFrame {
+                    target: None,
+                    left: 0,
+                    width,
+                    first: i == first_i,
+                    last: i == last_i,
+                });
+            }
+        }
+        let _ = ri;
+        out.append(&mut ls);
+    }
+    out
+}
+
 fn gap_line(h: i32) -> Line {
     Line {
         runs: Vec::new(),
@@ -240,6 +345,7 @@ fn gap_line(h: i32) -> Line {
         bar: false,
         kind: Kind::Gap,
         card: None,
+        keep_with_next: false,
     }
 }
 
@@ -394,12 +500,13 @@ fn media_cards(media: &MediaItem, t: &Theme, left: i32, right: i32) -> Vec<Line>
                 bar: false,
                 kind: Kind::Text,
                 card: Some(CardFrame {
-                    target: media.target,
+                    target: Some(media.target),
                     left,
                     width,
                     first: i == 0,
                     last: i + 1 == n,
                 }),
+                keep_with_next: false,
             }
         })
         .collect()
@@ -551,6 +658,7 @@ fn flow(
                             bar,
                             kind,
                             card: None,
+                            keep_with_next: false,
                         });
                     }
                     is_first = false;
@@ -575,6 +683,7 @@ fn flow(
                         bar,
                         kind,
                         card: None,
+                        keep_with_next: false,
                     });
                 }
                 has_word = false;
@@ -593,6 +702,7 @@ fn flow(
                 bar,
                 kind,
                 card: None,
+                keep_with_next: false,
             });
             is_first = false;
             start_line(&mut runs, &mut x, &mut has_word, &mut is_first);
@@ -651,6 +761,7 @@ fn flow(
                     bar,
                     kind,
                     card: None,
+                    keep_with_next: false,
                 });
                 is_first = false;
                 start_line(&mut runs, &mut x, &mut has_word, &mut is_first);
@@ -680,6 +791,7 @@ fn flow(
                             bar,
                             kind,
                             card: None,
+                            keep_with_next: false,
                         });
                         is_first = false;
                         start_line(&mut runs, &mut x, &mut has_word, &mut is_first);
@@ -712,9 +824,111 @@ fn flow(
             bar,
             kind,
             card: None,
+            keep_with_next: false,
         });
     }
+    avoid_widow(&mut lines, t, space_w, first_x, right);
     lines
+}
+
+fn avoid_widow(lines: &mut [Line], t: &Theme, space_w: i32, first_x: i32, right: i32) {
+    let Some(last_idx) = lines.len().checked_sub(1) else {
+        return;
+    };
+    if last_idx == 0 {
+        return;
+    }
+    let word_count = |line: &Line| -> usize {
+        let text: String = line.runs.iter().map(|r| r.text.as_str()).collect();
+        text.split_whitespace().count()
+    };
+    {
+        let last = &lines[last_idx];
+        if last.kind != Kind::Text
+            || last.card.is_some()
+            || last.bar
+            || last.runs.iter().any(|r| r.chip || r.icon.is_some())
+            || word_count(last) != 1
+        {
+            return;
+        }
+    }
+    let prev_idx = last_idx - 1;
+    {
+        let prev = &lines[prev_idx];
+        if prev.kind != Kind::Text
+            || prev.card.is_some()
+            || prev.bar
+            || prev.runs.iter().any(|r| r.chip || r.icon.is_some())
+            || word_count(prev) < 2
+        {
+            return;
+        }
+    }
+    let Some(space_idx) = lines[prev_idx]
+        .runs
+        .iter()
+        .rposition(|r| !r.text.is_empty() && r.text.chars().all(char::is_whitespace))
+    else {
+        return;
+    };
+    if space_idx + 1 >= lines[prev_idx].runs.len()
+        || lines[prev_idx].runs[..space_idx]
+            .iter()
+            .all(|r| r.text.trim().is_empty())
+    {
+        return;
+    }
+    let moved_start_x = lines[prev_idx].runs[space_idx + 1].x;
+    let last_run = lines[prev_idx].runs.last().unwrap();
+    let moved_w = last_run.x + run_width(last_run) - moved_start_x;
+    let base_x = lines[last_idx].runs.first().map(|r| r.x).unwrap_or(first_x);
+    let existing_w = lines[last_idx]
+        .runs
+        .last()
+        .map(|r| r.x + run_width(r) - base_x)
+        .unwrap_or(0);
+    if base_x + moved_w + space_w + existing_w > right {
+        return;
+    }
+    let moved: Vec<Run> = lines[prev_idx]
+        .runs
+        .drain(space_idx + 1..)
+        .map(|mut r| {
+            let dx = r.x - moved_start_x;
+            r.x = base_x + dx;
+            r
+        })
+        .collect();
+    lines[prev_idx].runs.truncate(space_idx);
+    let last = &mut lines[last_idx];
+    for r in &mut last.runs {
+        r.x += moved_w + space_w;
+    }
+    let moved_target = moved.last().and_then(|r| r.target);
+    let existing_target = last.runs.first().and_then(|r| r.target);
+    let space_target = if moved_target.is_some() && moved_target == existing_target {
+        moved_target
+    } else {
+        None
+    };
+    let space = Run {
+        x: base_x + moved_w,
+        text: " ".to_string(),
+        font: t.f.body,
+        color: if space_target.is_some() {
+            t.c.accent
+        } else {
+            t.c.fg
+        },
+        target: space_target,
+        icon: None,
+        chip: false,
+    };
+    let mut combined = moved;
+    combined.push(space);
+    combined.append(&mut last.runs);
+    last.runs = combined;
 }
 
 /// First row to show when `first` would scroll `lines` past its end.
@@ -773,12 +987,17 @@ pub fn draw(
             }
             Kind::Text | Kind::Code => {
                 if line.bar {
-                    c.fill(Rect::new(x + 1, y + 2, 2, (line.h - 4).max(2)), t.c.muted);
+                    c.fill(Rect::new(x, y, r.w, line.h), t.c.surface);
+                    c.fill(Rect::new(x + 2, y + 2, 3, (line.h - 4).max(2)), t.c.accent);
                 }
                 if let Some(card) = line.card {
-                    let focused = focus == Some(card.target);
+                    let focused = card.target.is_some() && focus == card.target;
                     let fill = if focused { t.c.accent } else { t.c.surface };
-                    let edge = if focused { t.c.accent } else { t.c.border };
+                    let edge = if focused {
+                        t.c.accent
+                    } else {
+                        mix(t.c.surface, t.c.border, 170)
+                    };
                     let frame = Rect::new(x + card.left, y, card.width, line.h);
                     c.fill(frame, fill);
                     if card.first {
@@ -819,7 +1038,11 @@ pub fn draw(
                     if run.chip {
                         let frame = Rect::new(sx, y + 1, w.max(1), (line.h - 2).max(1));
                         let fill = if focused { t.c.accent } else { t.c.surface };
-                        let edge = if focused { t.c.accent } else { t.c.border };
+                        let edge = if focused {
+                            t.c.accent
+                        } else {
+                            mix(t.c.surface, t.c.border, 170)
+                        };
                         c.fill(frame, fill);
                         c.hline(frame.x, frame.right() - 1, frame.y, edge);
                         c.hline(frame.x, frame.right() - 1, frame.bottom() - 1, edge);
@@ -849,14 +1072,16 @@ pub fn draw(
                             Rect::new(sx, y + 2, w.max(1), (line.h - 4).max(2)),
                             run.color,
                         );
-                    } else if let Some((query, _)) = find {
+                    } else if let Some((query, current)) = find {
+                        let mark = if first + drawn == current {
+                            mix(t.c.bg, t.c.accent, 150)
+                        } else {
+                            mix(t.c.bg, t.c.accent, 50)
+                        };
                         for (a, b) in find_ranges(&run.text, query) {
                             let px = sx + run.font.measure(&run.text[..a]);
                             let pw = run.font.measure(&run.text[a..b]);
-                            c.fill(
-                                Rect::new(px, y + 2, pw.max(1), (line.h - 4).max(2)),
-                                mix(t.c.bg, t.c.accent, 84),
-                            );
+                            c.fill(Rect::new(px, y + 2, pw.max(1), (line.h - 4).max(2)), mark);
                         }
                     }
                     let fg = if focused { t.c.bg } else { run.color };
@@ -872,14 +1097,11 @@ pub fn draw(
                         );
                         tx += INLINE_ICON + INLINE_ICON_GAP;
                     }
-                    let end = if run.text.is_empty() {
+                    let _ = if run.text.is_empty() {
                         tx
                     } else {
                         run.font.draw(c, tx, base, &run.text, fg)
                     };
-                    if run.target.is_some() && !focused {
-                        c.hline(sx, end, base + 2, run.color);
-                    }
                 }
             }
         }
@@ -908,10 +1130,12 @@ pub fn link_hits(lines: &[Line], first: usize, x: i32, r: Rect) -> Vec<(Rect, Li
             break;
         }
         if let Some(card) = line.card {
-            out.push((
-                Rect::new(x + card.left, y, card.width.max(1), line.h),
-                card.target,
-            ));
+            if let Some(target) = card.target {
+                out.push((
+                    Rect::new(x + card.left, y, card.width.max(1), line.h),
+                    target,
+                ));
+            }
         } else if matches!(line.kind, Kind::Text | Kind::Code) {
             for run in &line.runs {
                 if let Some(id) = run.target {
@@ -998,6 +1222,39 @@ mod tests {
     use crate::markdown::parse_markdown;
 
     #[test]
+    fn headings_tables_and_code_get_their_block_structure() {
+        let t = Theme::default();
+        let doc = parse_markdown(
+            "# Title\n\n## Section\n\n| Name | Year |\n| --- | --- |\n| Rust | 2015 |\n\n```\nlet x = 1;\n```",
+            None,
+        );
+        let lay = layout(&doc, &t, 260);
+        assert!(
+            lay.lines
+                .iter()
+                .any(|l| l.keep_with_next && l.runs.iter().any(|r| r.text == "Section"))
+        );
+        let table_cards: Vec<_> = lay
+            .lines
+            .iter()
+            .filter(|l| l.card.is_some_and(|c| c.target.is_none()))
+            .collect();
+        assert!(!table_cards.is_empty(), "table rows are framed");
+        let table_text: String = table_cards
+            .iter()
+            .flat_map(|l| l.runs.iter())
+            .map(|r| r.text.as_str())
+            .collect();
+        assert!(table_text.contains("Rust"), "{table_text}");
+        assert!(
+            lay.lines
+                .iter()
+                .any(|l| l.kind == Kind::Code && l.card.is_some()),
+            "code blocks are framed"
+        );
+    }
+
+    #[test]
     fn focused_links_are_drawn_inverted() {
         let t = Theme::default();
         let doc = parse_markdown("[link](https://example.com)", None);
@@ -1060,7 +1317,7 @@ mod tests {
         canvas.clear(r, t.c.bg);
         draw(&mut canvas, &t, &lay.lines, 0, 0, r, false, None, None);
         let chip = chips[0];
-        assert_eq!(canvas.get(chip.x, 1), t.c.border);
+        assert_eq!(canvas.get(chip.x, 1), mix(t.c.surface, t.c.border, 170));
         assert_eq!(canvas.get(chip.x + 1, 3), t.c.surface);
 
         let mut focus_canvas = Canvas::new(500, 60);

@@ -22,15 +22,18 @@ you fill and submit simple HTML forms.
   hidden elements, scripts, styles and controls stay out. The `Page content`
   menu row switches to `Reader`, which uses Readability to keep the article
   and drop page chrome; a thin Readability pick falls back to the page
-  converter. Headings keep their levels, followed by paragraphs, lists,
-  quotes, code and links. Markdown hard line breaks and escaped numbered
-  list markers split listing pages such as Hacker News into separate rows
-  instead of one paragraph.
+  converter. Headings keep their levels and stay attached to what follows;
+  quotes sit on a surface block with an accent bar; code blocks are framed
+  in monospace; tables render as framed rows with a bold header. Paragraph,
+  list, heading and quote spacing have their own rhythm. Markdown hard line
+  breaks and escaped numbered list markers split listing pages such as
+  Hacker News into separate rows instead of one paragraph.
 - Browser-like requests: desktop User-Agent, `Accept`, `Accept-Language`,
   `Upgrade-Insecure-Requests`, `Sec-Fetch-*`, referer on links and a cookie
   jar in `~/.cache/cpz-web-reader/cookies.txt`. The `Accept Language`
   menu row opens a list of 38 languages for `Accept-Language`, and
-  `Ctrl+L` steps through them. The choice is kept.
+  `Ctrl+L` steps through them. `Text size` switches reading text between
+  Small, Normal and Large. Both choices are kept.
 - Back and Forward history, Start page and Reload, in the menu and on
   Left/Right (`z`/`c`). Back and Forward return to the reading position on
   that page. Opening a page from Start keeps Start in history; the Start
@@ -85,8 +88,10 @@ you fill and submit simple HTML forms.
   again with `o`, `gh0st open`, or the desktop entry.
 - Copy page text (`y`) puts the readable page as plain text on the shared
   clipboard, without Markdown markers or link URLs.
-- Find in page (`Ctrl+f`) tints matches, scrolls to the current one and
-  steps with `n` and `p`; `Ctrl+Shift+f` clears it.
+- Find in page (`Ctrl+f`) marks the current match strongly and other
+  matches softly, scrolls only when needed and keeps the match comfortably
+  inside the screen; `n` and `p` step through matches and `Ctrl+Shift+f`
+  clears it.
 - DuckDuckGo HTML result links that go through its `uddg` redirect wrapper
   are opened at the target site directly, since that wrapper is only a
   tiny JavaScript page. Google News article links answer with a script-only
@@ -138,7 +143,7 @@ you fill and submit simple HTML forms.
 | 5, 6, 7 | Links or Page, Saved or Reload, Address |
 | y | Copy page text to the clipboard |
 | Ctrl+L | Step through the Accept Language list |
-| 8 | Menu: Open address, Open file, Save page, Copy URL, Copy page text, Accept Language, Page content, Open clipboard URL, Back, Forward, Reload, Start page, Bookmark, Bookmarks, History, Clear history, Remove from history, Downloads, Delete download, Open Downloads folder, Cancel download, Clear cache, Links, Images, Videos, Forms, Find in page, Next link |
+| 8 | Menu: Open address, Open file, Save page, Copy URL, Copy page text, Accept Language, Page content, Text size, Open clipboard URL, Back, Forward, Reload, Start page, Bookmark, Bookmarks, History, Clear history, Remove from history, Downloads, Delete download, Open Downloads folder, Cancel download, Clear cache, Links, Images, Videos, Forms, Find in page, Next link |
 
 ## Build
 
