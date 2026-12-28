@@ -91,6 +91,10 @@ you fill and submit simple HTML forms.
   JavaScript, and the app says that instead of a bare 403.
 - Images decode PNG, JPEG and WebP, including WebP alpha; an animated WebP
   shows its first frame. WebP images up to 16 million pixels are accepted.
+  Images in the rendered text load even when the page uses lazy `data-src`
+  attributes or puts small images outside the usual image list. When an
+  image can't be shown, the viewer explains why and asks whether to save
+  the file to Downloads.
 - Fetched pages and decoded images are kept in a fixed 32 MiB disk cache at
   `~/.cache/cpz-web-reader/cache`. Least recently used entries are evicted
   first. Reopening uses the cache and marks the page `CACHED`; Reload

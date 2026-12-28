@@ -29,6 +29,7 @@ struct Node {
 struct Attrs {
     href: Option<String>,
     src: Option<String>,
+    lazy_src: Option<String>,
     alt: Option<String>,
     title: Option<String>,
     aria_label: Option<String>,
@@ -1198,14 +1199,30 @@ fn attrs_of(attrs: &str) -> Attrs {
         }
         match name.as_str() {
             "href" if out.href.is_none() => out.href = Some(decoded),
-            "src" if out.src.is_none() => out.src = Some(decoded),
+            "src" if usable_src(&decoded) => out.src = Some(decoded),
+            "data-src" | "data-lazy-src" | "data-original" | "data-lazy" | "data-url"
+                if usable_src(&decoded) && out.lazy_src.is_none() =>
+            {
+                out.lazy_src = Some(decoded);
+            }
             "alt" if out.alt.is_none() => out.alt = Some(decoded),
             "title" if out.title.is_none() => out.title = Some(decoded),
             "aria-label" if out.aria_label.is_none() => out.aria_label = Some(decoded),
             _ => {}
         }
     }
+    if out.src.is_none() {
+        out.src = out.lazy_src.take();
+    }
     out
+}
+
+fn usable_src(s: &str) -> bool {
+    let s = s.trim();
+    !s.is_empty()
+        && !s.starts_with("data:")
+        && !s.starts_with("blob:")
+        && !s.starts_with("javascript:")
 }
 
 fn style_hides(style: &str) -> bool {
@@ -1368,6 +1385,18 @@ mod tests {
         assert!(md.contains("Section"), "{md}");
         assert!(!md.contains("Menu noise"), "{md}");
         assert!(!md.contains("Footer noise"), "{md}");
+    }
+
+    #[test]
+    fn lazy_images_keep_their_real_source() {
+        let page = r#"<html><body><article><p>Text.</p>
+            <img src="data:image/gif;base64,R0lGOD" data-src="/img/lazy.jpg" alt="Lazy">
+            </article></body></html>"#;
+        let (_, md) = html_to_markdown(page, Some("https://example.com/"));
+        assert!(
+            md.contains("![Lazy](https://example.com/img/lazy.jpg)"),
+            "{md}"
+        );
     }
 
     #[test]

@@ -68,14 +68,17 @@ pub fn extract_images(html: &str, base: Option<&str>) -> Vec<ImageRef> {
             "data-url",
         ]
         .iter()
-        .find_map(|a| node.attr(a))
-        .map(|s| s.trim().to_string())
+        .find_map(|a| {
+            let v = node.attr(a)?;
+            let v = v.trim();
+            let usable = !v.is_empty()
+                && !v.starts_with("data:")
+                && !v.starts_with("blob:")
+                && !v.starts_with("javascript:");
+            usable.then(|| v.to_string())
+        })
         .unwrap_or_default();
-        if src.is_empty()
-            || src.starts_with("data:")
-            || src.starts_with("blob:")
-            || src.starts_with("javascript:")
-        {
+        if src.is_empty() {
             continue;
         }
         let url = if let Some(b) = base {
@@ -475,6 +478,18 @@ mod tests {
         assert_eq!(imgs[1].link, None);
         assert_eq!(imgs[2].url, "https://example.com/pic.webp");
         assert_eq!(imgs[2].label(), "webp");
+    }
+
+    #[test]
+    fn lazy_images_use_data_src_when_src_is_a_placeholder() {
+        let html = r#"<html><body><article>
+            <img src="data:image/gif;base64,R0lGOD" data-src="/img/lazy.jpg" alt="Lazy">
+            <img src="data:image/gif;base64,R0lGOD" data-lazy-src="/img/other.png" alt="Other">
+            </article></body></html>"#;
+        let imgs = extract_images(html, Some("https://example.com/page"));
+        assert_eq!(imgs.len(), 2, "{imgs:?}");
+        assert_eq!(imgs[0].url, "https://example.com/img/lazy.jpg");
+        assert_eq!(imgs[1].url, "https://example.com/img/other.png");
     }
 
     #[test]

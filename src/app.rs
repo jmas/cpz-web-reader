@@ -81,6 +81,7 @@ const ASK_DELETE_DOWNLOAD: u32 = 4;
 const ASK_FIND: u32 = 5;
 const ASK_CLEAR_CACHE: u32 = 6;
 const ASK_SEARCH: u32 = 7;
+const ASK_SAVE_IMAGE: u32 = 8;
 
 const CMD_ADDRESS: u32 = 10;
 const CMD_DOWNLOADS: u32 = 11;
@@ -270,6 +271,7 @@ pub struct WebReader {
     link_rects: RefCell<Vec<(Rect, LinkTarget)>>,
     article_focus_link: Option<LinkTarget>,
     pending_search: Option<PendingSearch>,
+    pending_image_save: Option<String>,
     find_query: String,
     find_matches: Vec<usize>,
     find_pos: usize,
@@ -347,6 +349,7 @@ impl WebReader {
             link_rects: RefCell::new(Vec::new()),
             article_focus_link: None,
             pending_search: None,
+            pending_image_save: None,
             find_query: String::new(),
             find_matches: Vec::new(),
             find_pos: 0,
@@ -824,6 +827,7 @@ impl WebReader {
                     self.image_error = Some("This image isn't available.".into());
                     self.image_link = link;
                     self.image_unlisted = true;
+                    self.offer_save_image(&url, cx);
                 }
             }
             MediaKind::Video => {
@@ -844,6 +848,18 @@ impl WebReader {
         if let Some(t) = self.article_focus_link {
             self.activate_target(t, cx);
         }
+    }
+
+    fn offer_save_image(&mut self, url: &str, cx: &mut Cx) {
+        self.pending_image_save = Some(url.to_string());
+        cx.ask(
+            ASK_SAVE_IMAGE,
+            Dialog::confirm(
+                "Save image?",
+                "Couldn't show the image here. Save the file to Downloads?",
+            )
+            .yes("save"),
+        );
     }
 
     fn ask_find(&mut self, cx: &mut Cx) {
@@ -1058,7 +1074,7 @@ impl WebReader {
         if let Some(bytes) = self.cache.get_image(&img.url)
             && fs::write(&temp, &bytes).is_ok()
         {
-            self.present_image(temp, &img.url, title);
+            self.present_image(temp, &img.url, title, cx);
             return;
         }
         let temp_s = temp.to_string_lossy().into_owned();
@@ -1115,14 +1131,15 @@ impl WebReader {
             self.image = None;
             self.image_source = None;
             self.image_error = Some("Couldn't load this image.".into());
+            self.offer_save_image(&j.url, cx);
             self.sync_progress(cx);
             return;
         }
-        self.present_image(j.temp, &j.url, j.title);
+        self.present_image(j.temp, &j.url, j.title, cx);
         self.sync_progress(cx);
     }
 
-    fn present_image(&mut self, temp: PathBuf, url: &str, title: String) {
+    fn present_image(&mut self, temp: PathBuf, url: &str, title: String, cx: &mut Cx) {
         let bytes = match read_capped(&temp, 10 * 1024 * 1024) {
             Ok(b) => b,
             Err(_) => {
@@ -1130,6 +1147,7 @@ impl WebReader {
                 self.image = None;
                 self.image_source = None;
                 self.image_error = Some("The image is too large.".into());
+                self.offer_save_image(url, cx);
                 return;
             }
         };
@@ -1152,6 +1170,7 @@ impl WebReader {
                 self.image = None;
                 self.image_source = None;
                 self.image_error = Some(why);
+                self.offer_save_image(url, cx);
             }
         }
     }
@@ -2193,7 +2212,7 @@ impl WebReader {
         } else {
             Vec::new()
         };
-        let images = if is_html {
+        let mut images = if is_html {
             extract_images(&text, None)
         } else {
             Vec::new()
@@ -2214,6 +2233,7 @@ impl WebReader {
             (stem.clone(), text)
         };
         let mut doc = parse_markdown(&markdown, None);
+        add_content_images(&mut images, &doc);
         if doc.title.is_none() {
             doc.title = Some(title.clone());
         }
@@ -2454,7 +2474,7 @@ impl WebReader {
         } else {
             Vec::new()
         };
-        let images = if is_html {
+        let mut images = if is_html {
             extract_images(&text, Some(&final_url))
         } else {
             Vec::new()
@@ -2515,6 +2535,7 @@ impl WebReader {
             markdown = format!("# {clean}\n\n{markdown}");
         }
         let mut doc = parse_markdown(&markdown, Some(&final_url));
+        add_content_images(&mut images, &doc);
         if doc.title.is_none() {
             doc.title = Some(fallback_title);
         }
@@ -3560,6 +3581,13 @@ impl Page for WebReader {
                     self.start_request(url, p.push_old, p.reload, post, cx);
                 }
             }
+            ASK_SAVE_IMAGE => {
+                if let Some(url) = self.pending_image_save.take()
+                    && matches!(answer, Answer::Yes(_))
+                {
+                    self.start_download(url, cx);
+                }
+            }
             ASK_CLEAR_HISTORY => {
                 if matches!(answer, Answer::Yes(_)) {
                     self.history_log.clear();
@@ -4036,6 +4064,18 @@ fn candidate_url(raw: &str) -> Option<String> {
         return None;
     }
     normalize_input(trimmed).ok()
+}
+
+fn add_content_images(images: &mut Vec<ImageRef>, doc: &Doc) {
+    for m in &doc.media {
+        if m.kind == MediaKind::Image && !images.iter().any(|i| i.url == m.url) {
+            images.push(ImageRef {
+                url: m.url.clone(),
+                alt: m.label.clone(),
+                link: m.link.clone(),
+            });
+        }
+    }
 }
 
 struct SearchPrompt {

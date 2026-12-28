@@ -415,9 +415,14 @@ fn lists_and_views_an_image() {
     d.jobs(3000);
     d.frame();
     assert_eq!(d.title(), "Second picture");
-    // An unsupported or broken image stays in the gallery with a message.
+    // An unsupported or broken image stays in the gallery with a message and
+    // offers to save the file.
     d.keys("right");
     d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Broken picture");
+    assert_eq!(d.dialog().map(|x| x.0), Some("Save image?"));
+    d.keys("esc");
     d.frame();
     assert_eq!(d.title(), "Broken picture");
     assert!(d.lint().is_empty(), "{:?}", d.lint());
@@ -1165,8 +1170,12 @@ fn views_webp_and_opens_the_link_around_an_unsupported_image() {
     assert_eq!(d.title(), "Pics");
     // The unsupported image opens an unavailable viewer with a Link button.
     d.keys("tab\ntab\nenter");
+    d.jobs(3000);
     d.frame();
     assert_eq!(d.title(), "Vector");
+    assert_eq!(d.dialog().map(|x| x.0), Some("Save image?"));
+    d.keys("esc");
+    d.frame();
     assert!(d.lint().is_empty(), "{:?}", d.lint());
     d.keys("4");
     d.jobs(3000);
@@ -1188,10 +1197,12 @@ fn a_card_image_opens_in_the_viewer_with_its_article_link() {
     let body = format!(
         "<html><head><title>Home</title></head><body><main><div class=\"section\">{cards}</div></main></body></html>"
     );
+    let icon = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("icon.png");
     let curl = h.join("fake-card-curl");
     let script = format!(
-        "#!/bin/sh\nout=''\nlast=''\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = '-o' ]; then out=\"$a\"; fi\n  prev=\"$a\"\n  last=\"$a\"\ndone\ncase \"$last\" in\n  *post1*) cat > \"$out\" <<'EOF'\n<!doctype html><html><head><title>Card Article</title></head><body><article><h1>Card Article</h1><p>Enough readable text for the linked article page in the test.</p></article></body></html>\nEOF\n    printf '200\\ttext/html; charset=utf-8\\thttps://example.com/post1\\n' ;;\n  *) cat > \"$out\" <<'EOF'\n{body}\nEOF\n    printf '200\\ttext/html; charset=utf-8\\thttps://example.com/home\\n' ;;\nesac\nexit 0\n",
-        body = body
+        "#!/bin/sh\nout=''\nlast=''\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = '-o' ]; then out=\"$a\"; fi\n  prev=\"$a\"\n  last=\"$a\"\ndone\ncase \"$last\" in\n  *post1*) cat > \"$out\" <<'EOF'\n<!doctype html><html><head><title>Card Article</title></head><body><article><h1>Card Article</h1><p>Enough readable text for the linked article page in the test.</p></article></body></html>\nEOF\n    printf '200\\ttext/html; charset=utf-8\\thttps://example.com/post1\\n' ;;\n  *thumb1.jpg) cp '{icon}' \"$out\" ;;\n  *) cat > \"$out\" <<'EOF'\n{body}\nEOF\n    printf '200\\ttext/html; charset=utf-8\\thttps://example.com/home\\n' ;;\nesac\nexit 0\n",
+        body = body,
+        icon = icon.display()
     );
     fs::write(&curl, script).unwrap();
     fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1459,5 +1470,56 @@ exit 0
         requests.lines().collect::<Vec<_>>(),
         vec!["https://bing.com/search?q=cardputerzero"]
     );
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn failed_image_offers_to_save_the_file_to_downloads() {
+    let _one = ONE.lock().unwrap();
+    let h = home("image-save-offer");
+    let page = h.join("pics.html");
+    fs::write(
+        &page,
+        r#"<!doctype html><html><head><title>Pics</title></head><body><article>
+        <h1>Pics</h1>
+        <p>Some readable text around the pictures so this page stays in the reader.</p>
+        <img src="https://example.com/tiny.png" alt="Tiny picture" width="16" height="16">
+        <img src="https://example.com/anim.gif" alt="Animation">
+        </article></body></html>"#,
+    )
+    .unwrap();
+    let icon = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("icon.png");
+    let curl = h.join("fake-save-offer-curl");
+    let script = format!(
+        "#!/bin/sh\nout=''\nlast=''\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = '-o' ]; then shift; out=\"$1\"; fi\n  last=\"$1\"\n  shift\ndone\ncase \"$last\" in\n  *tiny.png*) cp '{}' \"$out\" ;;\n  *anim.gif*) printf 'GIF89a' > \"$out\" ;;\n  *) printf 'x' > \"$out\" ;;\nesac\nexit 0\n",
+        icon.display()
+    );
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.open(&[page.as_path()]);
+    d.frame();
+    assert_eq!(d.title(), "Pics");
+    // A small image in the content still opens even though the Images list
+    // would normally skip icons.
+    d.keys("tab\nenter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Tiny picture");
+    assert_eq!(d.dialog(), None);
+    d.keys("esc");
+    d.frame();
+    // The unsupported GIF asks whether to save the file.
+    d.keys("tab\ntab\nenter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Animation");
+    assert_eq!(d.dialog().map(|x| x.0), Some("Save image?"));
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Downloads");
+    assert_eq!(fs::read(h.join("Downloads/anim.gif")).unwrap(), b"GIF89a");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
     let _ = fs::remove_dir_all(&h);
 }
