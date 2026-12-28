@@ -905,7 +905,7 @@ impl WebReader {
                     continue;
                 }
             }
-            if self.icon_jobs.len() >= 8 {
+            if self.icon_jobs.len() >= 32 {
                 continue;
             }
             let temp = self.temp_path("ico");
