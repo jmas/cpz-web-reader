@@ -1074,7 +1074,18 @@ pub fn draw(
                     for run in &line.runs {
                         let base = y + (line.h + run.font.cap()) / 2;
                         let sx = x + run.x;
-                        let fg = if focused { t.c.bg } else { run.color };
+                        let run_focused = !focused && run.target.is_some() && run.target == focus;
+                        if run_focused {
+                            c.fill(
+                                Rect::new(sx, y + 2, run_width(run).max(1), (line.h - 4).max(2)),
+                                run.color,
+                            );
+                        }
+                        let fg = if focused || run_focused {
+                            t.c.bg
+                        } else {
+                            run.color
+                        };
                         if let Some(icon) = run.icon {
                             if let Some(img) = inline_image(run.target, inline_images) {
                                 let slot = INLINE_ICON + 4;
@@ -1230,13 +1241,14 @@ pub fn link_hits(lines: &[Line], first: usize, x: i32, r: Rect) -> Vec<(Rect, Li
         if y + line.h > r.y + r.h + 1 {
             break;
         }
-        if let Some(card) = line.card {
-            if let Some(target) = card.target {
-                out.push((
-                    Rect::new(x + card.left, y, card.width.max(1), line.h),
-                    target,
-                ));
-            }
+        let card_target = line.card.and_then(|card| card.target);
+        if let Some(card) = line.card
+            && let Some(target) = card_target
+        {
+            out.push((
+                Rect::new(x + card.left, y, card.width.max(1), line.h),
+                target,
+            ));
         } else if matches!(line.kind, Kind::Text | Kind::Code) {
             for run in &line.runs {
                 if let Some(id) = run.target {
@@ -1438,6 +1450,47 @@ mod tests {
         let px = icon.x + (INLINE_IMAGE_SIZE - 2) / 2;
         let py = (lay.lines[0].h - 2) / 2;
         assert_eq!(canvas.get(px, py), gh0st_app::gfx::color::rgb(255, 0, 0));
+    }
+
+    #[test]
+    fn links_inside_table_cards_are_focusable_and_drawn_inverted() {
+        let t = Theme::default();
+        let doc = parse_markdown(
+            "| Site | Note |\n| --- | --- |\n| [Example](https://example.com/) | Plain |",
+            Some("https://example.com/"),
+        );
+        let lay = layout(&doc, &t, 260);
+        let target = LinkTarget::Link(0);
+        let r = Rect::new(0, 0, 260, 120);
+        let hits = link_hits(&lay.lines, 0, 0, r);
+        assert!(
+            hits.iter().any(|(_, hit)| *hit == target),
+            "table link has a click and focus hit: {hits:?}"
+        );
+        let mut plain = Canvas::new(260, 120);
+        plain.clear(Rect::new(0, 0, 260, 120), t.c.bg);
+        draw(&mut plain, &t, &lay.lines, 0, 0, r, false, None, None, &[]);
+        let mut focused = Canvas::new(260, 120);
+        focused.clear(Rect::new(0, 0, 260, 120), t.c.bg);
+        draw(
+            &mut focused,
+            &t,
+            &lay.lines,
+            0,
+            0,
+            r,
+            false,
+            Some(target),
+            None,
+            &[],
+        );
+        let accent = |c: &Canvas| c.pixels().iter().filter(|p| **p == t.c.accent).count();
+        assert!(
+            accent(&focused) > accent(&plain),
+            "table link focus is visible: plain={} focused={}",
+            accent(&plain),
+            accent(&focused)
+        );
     }
 
     #[test]
