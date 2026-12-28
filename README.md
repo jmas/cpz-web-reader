@@ -43,10 +43,11 @@ you fill and submit simple HTML forms.
   in the viewer with the Link button pointing at their wrapping link, and
   titles dropped by Readability are restored as links. Tab starts at the first item on the current
   screen, or after the current scroll when none are visible, and does the
-  same when the focused item has scrolled away. Images show an image icon
-  with their alt text if present, and videos show a video icon with their
-  title if present, without brackets. They are highlighted like links and
-  open by click or Tab and Enter. Links lists every link. File links download
+  same when the focused item has scrolled away. Images, videos and audio
+  render as framed objects on the page surface: an image, video or music
+  icon with the alt/title in smaller text, or `Image`, `Video` or `Audio`
+  when there is no label. They are highlighted like links and open by
+  click or Tab and Enter. Links lists every link. File links download
   to `~/Downloads`; binary responses to page links are saved there too.
   Downloads lists the folder, newest first, and Enter opens a file in its
   app; a moving progress bar shows loading and saving, with a percentage

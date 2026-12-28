@@ -8,7 +8,7 @@ use crate::images::{ImageRef, decode_image, extract_images};
 use crate::layout::{self, Layout, LinkTarget};
 use crate::markdown::{Doc, MediaKind, parse_markdown};
 use crate::url::{download_name, host, is_file_link, normalize_input};
-use crate::videos::{VideoRef, extract_videos};
+use crate::videos::{VideoRef, extract_audios, extract_videos};
 use gh0st_app::codes;
 use gh0st_app::gfx::theme::Theme;
 use gh0st_app::gfx::{Image, Rect};
@@ -177,6 +177,7 @@ struct Article {
     forms: Vec<Form>,
     images: Vec<ImageRef>,
     videos: Vec<VideoRef>,
+    audios: Vec<VideoRef>,
     cached: bool,
     scroll: usize,
 }
@@ -839,6 +840,18 @@ impl WebReader {
                     self.open_video(idx, cx);
                 } else {
                     cx.toast_tone(Tone::Warning, "This video isn't available.");
+                }
+            }
+            MediaKind::Audio => {
+                let found = self
+                    .article
+                    .as_ref()
+                    .and_then(|a| a.audios.iter().find(|x| x.url == url))
+                    .cloned();
+                if let Some(audio) = found {
+                    self.start_download_mode(audio.url, true, cx);
+                } else {
+                    cx.toast_tone(Tone::Warning, "This audio isn't available.");
                 }
             }
         }
@@ -2222,6 +2235,11 @@ impl WebReader {
         } else {
             Vec::new()
         };
+        let audios = if is_html {
+            extract_audios(&text, None)
+        } else {
+            Vec::new()
+        };
         let (title, markdown) = if is_html {
             let (t, md) = if self.content_mode == 1 {
                 visible_page_markdown(&text, None)
@@ -2259,6 +2277,7 @@ impl WebReader {
             forms,
             images,
             videos,
+            audios,
             cached: false,
             scroll: 0,
         });
@@ -2484,6 +2503,11 @@ impl WebReader {
         } else {
             Vec::new()
         };
+        let audios = if is_html {
+            extract_audios(&text, Some(&final_url))
+        } else {
+            Vec::new()
+        };
         let (html_title, mut markdown) = if is_html {
             if self.content_mode == 1 {
                 visible_page_markdown(&text, Some(&final_url))
@@ -2561,6 +2585,7 @@ impl WebReader {
             forms,
             images,
             videos,
+            audios,
             cached,
             scroll: 0,
         };

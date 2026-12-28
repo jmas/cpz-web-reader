@@ -34,12 +34,22 @@ pub enum Kind {
     Gap,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CardFrame {
+    pub target: LinkTarget,
+    pub left: i32,
+    pub width: i32,
+    pub first: bool,
+    pub last: bool,
+}
+
 #[derive(Clone)]
 pub struct Line {
     pub runs: Vec<Run>,
     pub h: i32,
     pub bar: bool,
     pub kind: Kind,
+    pub card: Option<CardFrame>,
 }
 
 pub struct Layout {
@@ -53,11 +63,21 @@ struct Part {
     font: Font,
     color: Color,
     target: Option<LinkTarget>,
-    icon: Option<&'static str>,
 }
 
 struct Word {
     parts: Vec<Part>,
+}
+
+struct MediaItem {
+    kind: MediaKind,
+    label: String,
+    target: LinkTarget,
+}
+
+enum Item {
+    Text(Word),
+    Media(MediaItem),
 }
 
 struct Prefix {
@@ -186,6 +206,7 @@ pub fn layout(doc: &Doc, t: &Theme, width: i32) -> Layout {
                             h: t.m.note_h,
                             bar: false,
                             kind: Kind::Code,
+                            card: None,
                         });
                     }
                 }
@@ -196,6 +217,7 @@ pub fn layout(doc: &Doc, t: &Theme, width: i32) -> Layout {
                     h: 10,
                     bar: false,
                     kind: Kind::Rule,
+                    card: None,
                 });
             }
         }
@@ -213,29 +235,31 @@ fn gap_line(h: i32) -> Line {
         h,
         bar: false,
         kind: Kind::Gap,
+        card: None,
     }
 }
 
-fn words(spans: &[Inline], t: &Theme, mode: Mode, base_color: Option<Color>) -> Vec<Word> {
-    let mut out: Vec<Word> = Vec::new();
+fn words(spans: &[Inline], t: &Theme, mode: Mode, base_color: Option<Color>) -> Vec<Item> {
+    let mut out: Vec<Item> = Vec::new();
     let mut cur: Vec<Part> = Vec::new();
     for sp in spans {
+        if let Some(kind) = sp.style.media_kind {
+            if !cur.is_empty() {
+                out.push(Item::Text(Word {
+                    parts: std::mem::take(&mut cur),
+                }));
+            }
+            if let Some(target) = style_target(&sp.style) {
+                out.push(Item::Media(MediaItem {
+                    kind,
+                    label: sp.text.trim().to_string(),
+                    target,
+                }));
+            }
+            continue;
+        }
         let (font, color) = style_for(&sp.style, t, &mode, base_color);
         let target = style_target(&sp.style);
-        if let Some(icon) = style_icon(&sp.style) {
-            if !cur.is_empty() {
-                out.push(Word {
-                    parts: std::mem::take(&mut cur),
-                });
-            }
-            cur.push(Part {
-                text: String::new(),
-                font,
-                color,
-                target,
-                icon: Some(icon),
-            });
-        }
         let mut buf = String::new();
         for ch in sp.text.chars() {
             if ch.is_whitespace() {
@@ -245,13 +269,12 @@ fn words(spans: &[Inline], t: &Theme, mode: Mode, base_color: Option<Color>) -> 
                         font,
                         color,
                         target,
-                        icon: None,
                     });
                 }
                 if !cur.is_empty() {
-                    out.push(Word {
+                    out.push(Item::Text(Word {
                         parts: std::mem::take(&mut cur),
-                    });
+                    }));
                 }
             } else {
                 buf.push(ch);
@@ -263,34 +286,105 @@ fn words(spans: &[Inline], t: &Theme, mode: Mode, base_color: Option<Color>) -> 
                 font,
                 color,
                 target,
-                icon: None,
             });
         }
     }
     if !cur.is_empty() {
-        out.push(Word { parts: cur });
+        out.push(Item::Text(Word { parts: cur }));
     }
     out
 }
 
-fn style_icon(style: &crate::markdown::Style) -> Option<&'static str> {
-    style.media_kind.map(|kind| match kind {
+fn media_icon(kind: MediaKind) -> &'static str {
+    match kind {
         MediaKind::Image => "file-image",
         MediaKind::Video => "file-video",
-    })
+        MediaKind::Audio => "file-music",
+    }
 }
 
-fn part_width(icon: Option<&str>, font: &Font, text: &str) -> i32 {
-    let icon_w = if icon.is_some() {
+fn media_fallback(kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Image => "Image",
+        MediaKind::Video => "Video",
+        MediaKind::Audio => "Audio",
+    }
+}
+
+fn run_width(run: &Run) -> i32 {
+    let icon_w = if run.icon.is_some() {
         INLINE_ICON + INLINE_ICON_GAP
     } else {
         0
     };
-    icon_w + font.measure(text)
+    icon_w + run.font.measure(&run.text)
 }
 
-fn run_width(run: &Run) -> i32 {
-    part_width(run.icon, &run.font, &run.text)
+fn media_cards(media: &MediaItem, t: &Theme, left: i32, right: i32) -> Vec<Line> {
+    let width = (right - left).max(40);
+    let pad = 5;
+    let icon_w = INLINE_ICON + 4;
+    let text_x = left + pad + icon_w;
+    let text_w = (right - pad - text_x).max(20);
+    let font = t.f.small;
+    let label = if media.label.trim().is_empty() {
+        media_fallback(media.kind).to_string()
+    } else {
+        media.label.trim().to_string()
+    };
+    let mut wrapped = Vec::new();
+    for line in font.wrap(&label, text_w) {
+        if font.measure(&line) > text_w {
+            wrapped.extend(font.wrap_chars(&line, text_w));
+        } else {
+            wrapped.push(line);
+        }
+    }
+    if wrapped.is_empty() {
+        wrapped.push(String::new());
+    }
+    let h = (t.m.note_h + 4).max(INLINE_ICON + 4);
+    let n = wrapped.len();
+    wrapped
+        .into_iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let mut runs = Vec::new();
+            if i == 0 {
+                runs.push(Run {
+                    x: left + pad,
+                    text: String::new(),
+                    font: t.f.body,
+                    color: t.c.accent,
+                    target: Some(media.target),
+                    icon: Some(media_icon(media.kind)),
+                });
+            }
+            if !text.is_empty() {
+                runs.push(Run {
+                    x: text_x,
+                    text,
+                    font,
+                    color: t.c.fg,
+                    target: Some(media.target),
+                    icon: None,
+                });
+            }
+            Line {
+                runs,
+                h,
+                bar: false,
+                kind: Kind::Text,
+                card: Some(CardFrame {
+                    target: media.target,
+                    left,
+                    width,
+                    first: i == 0,
+                    last: i + 1 == n,
+                }),
+            }
+        })
+        .collect()
 }
 
 fn style_target(style: &crate::markdown::Style) -> Option<LinkTarget> {
@@ -347,7 +441,7 @@ fn style_for(
 
 #[allow(clippy::too_many_arguments)]
 fn flow(
-    words: Vec<Word>,
+    words: Vec<Item>,
     primary: Font,
     line_h: i32,
     first_x: i32,
@@ -389,18 +483,35 @@ fn flow(
         };
     start_line(&mut runs, &mut x, &mut has_word, &mut is_first);
 
-    for word in words {
-        let word_w: i32 = word
-            .parts
-            .iter()
-            .map(|p| part_width(p.icon, &p.font, &p.text))
-            .sum();
+    for item in words {
+        let word = match item {
+            Item::Text(word) => word,
+            Item::Media(media) => {
+                if has_word || !runs.is_empty() {
+                    lines.push(Line {
+                        runs: std::mem::take(&mut runs),
+                        h: line_h,
+                        bar,
+                        kind,
+                        card: None,
+                    });
+                }
+                has_word = false;
+                is_first = false;
+                x = cont_x.max(first_x);
+                lines.append(&mut media_cards(&media, t, first_x, right));
+                start_line(&mut runs, &mut x, &mut has_word, &mut is_first);
+                continue;
+            }
+        };
+        let word_w: i32 = word.parts.iter().map(|p| p.font.measure(&p.text)).sum();
         if has_word && x + space_w + word_w > right {
             lines.push(Line {
                 runs: std::mem::take(&mut runs),
                 h: line_h,
                 bar,
                 kind,
+                card: None,
             });
             is_first = false;
             start_line(&mut runs, &mut x, &mut has_word, &mut is_first);
@@ -437,14 +548,14 @@ fn flow(
                 x += space_w;
             }
             for part in word.parts {
-                let w = part_width(part.icon, &part.font, &part.text);
+                let w = part.font.measure(&part.text);
                 runs.push(Run {
                     x,
                     text: part.text,
                     font: part.font,
                     color: part.color,
                     target: part.target,
-                    icon: part.icon,
+                    icon: None,
                 });
                 x += w;
             }
@@ -456,35 +567,12 @@ fn flow(
                     h: line_h,
                     bar,
                     kind,
+                    card: None,
                 });
                 is_first = false;
                 start_line(&mut runs, &mut x, &mut has_word, &mut is_first);
             }
             for part in word.parts {
-                if let Some(icon) = part.icon {
-                    let w = part_width(Some(icon), &part.font, &part.text);
-                    if has_word && x + w > right {
-                        lines.push(Line {
-                            runs: std::mem::take(&mut runs),
-                            h: line_h,
-                            bar,
-                            kind,
-                        });
-                        is_first = false;
-                        start_line(&mut runs, &mut x, &mut has_word, &mut is_first);
-                    }
-                    runs.push(Run {
-                        x,
-                        text: part.text,
-                        font: part.font,
-                        color: part.color,
-                        target: part.target,
-                        icon: Some(icon),
-                    });
-                    x += w;
-                    has_word = true;
-                    continue;
-                }
                 let mut buf = String::new();
                 let mut buf_x = x;
                 for ch in part.text.chars() {
@@ -507,6 +595,7 @@ fn flow(
                             h: line_h,
                             bar,
                             kind,
+                            card: None,
                         });
                         is_first = false;
                         start_line(&mut runs, &mut x, &mut has_word, &mut is_first);
@@ -537,6 +626,7 @@ fn flow(
             h: line_h,
             bar,
             kind,
+            card: None,
         });
     }
     lines
@@ -599,6 +689,42 @@ pub fn draw(
             Kind::Text | Kind::Code => {
                 if line.bar {
                     c.fill(Rect::new(x + 1, y + 2, 2, (line.h - 4).max(2)), t.c.muted);
+                }
+                if let Some(card) = line.card {
+                    let focused = focus == Some(card.target);
+                    let fill = if focused { t.c.accent } else { t.c.surface };
+                    let edge = if focused { t.c.accent } else { t.c.border };
+                    let frame = Rect::new(x + card.left, y, card.width, line.h);
+                    c.fill(frame, fill);
+                    if card.first {
+                        c.hline(frame.x, frame.right() - 1, frame.y, edge);
+                    }
+                    if card.last {
+                        c.hline(frame.x, frame.right() - 1, frame.bottom() - 1, edge);
+                    }
+                    c.vline(frame.x, frame.y, frame.bottom() - 1, edge);
+                    c.vline(frame.right() - 1, frame.y, frame.bottom() - 1, edge);
+                    for run in &line.runs {
+                        let base = y + (line.h + run.font.cap()) / 2;
+                        let sx = x + run.x;
+                        let fg = if focused { t.c.bg } else { run.color };
+                        if let Some(icon) = run.icon {
+                            draw_icon(
+                                c,
+                                icon,
+                                IconSize::Tiny,
+                                sx,
+                                y + (line.h - INLINE_ICON) / 2,
+                                fg,
+                            );
+                        }
+                        if !run.text.is_empty() {
+                            run.font.draw(c, sx, base, &run.text, fg);
+                        }
+                    }
+                    y += line.h;
+                    drawn += 1;
+                    continue;
                 }
                 for run in &line.runs {
                     let base = y + (line.h + run.font.cap()) / 2;
@@ -668,7 +794,12 @@ pub fn link_hits(lines: &[Line], first: usize, x: i32, r: Rect) -> Vec<(Rect, Li
         if y + line.h > r.y + r.h + 1 {
             break;
         }
-        if matches!(line.kind, Kind::Text | Kind::Code) {
+        if let Some(card) = line.card {
+            out.push((
+                Rect::new(x + card.left, y, card.width.max(1), line.h),
+                card.target,
+            ));
+        } else if matches!(line.kind, Kind::Text | Kind::Code) {
             for run in &line.runs {
                 if let Some(id) = run.target {
                     let w = run_width(run);
@@ -788,33 +919,59 @@ mod tests {
     fn media_spans_draw_an_icon_and_alt_text_without_brackets() {
         let t = Theme::default();
         let doc = parse_markdown(
-            "![Photo](https://example.com/a.png) [Clip](gh0st-video:https://example.com/v.mp4) ![](https://example.com/b.png)",
+            "![Photo](https://example.com/a.png) [](gh0st-video:https://example.com/v.mp4) ![](https://example.com/b.png) [](gh0st-audio:https://example.com/s.mp3)",
             Some("https://example.com/"),
         );
         let lay = layout(&doc, &t, 200);
+        assert_eq!(
+            lay.lines.iter().filter(|l| l.card.is_some()).count(),
+            4,
+            "each media item is a framed object"
+        );
         let runs: Vec<&Run> = lay.lines.iter().flat_map(|l| l.runs.iter()).collect();
         assert!(
             runs.iter()
                 .any(|r| r.icon == Some("file-image") && r.target == Some(LinkTarget::Media(0)))
-        );
-        assert!(
-            runs.iter()
-                .any(|r| r.icon == Some("file-video") && r.target == Some(LinkTarget::Media(1)))
         );
         let clip: String = runs
             .iter()
             .filter(|r| r.target == Some(LinkTarget::Media(1)))
             .map(|r| r.text.as_str())
             .collect();
-        assert_eq!(clip, "Clip");
-        assert!(runs.iter().any(|r| r.icon == Some("file-image")
-            && r.target == Some(LinkTarget::Media(2))
-            && r.text.is_empty()));
+        assert_eq!(clip, "Video");
+        assert!(
+            runs.iter()
+                .any(|r| r.icon == Some("file-image") && r.target == Some(LinkTarget::Media(2)))
+        );
+        let image_label: String = runs
+            .iter()
+            .filter(|r| r.target == Some(LinkTarget::Media(2)))
+            .map(|r| r.text.as_str())
+            .collect();
+        assert_eq!(image_label, "Image");
+        assert!(
+            runs.iter()
+                .any(|r| r.icon == Some("file-music") && r.target == Some(LinkTarget::Media(3)))
+        );
+        let audio_label: String = runs
+            .iter()
+            .filter(|r| r.target == Some(LinkTarget::Media(3)))
+            .map(|r| r.text.as_str())
+            .collect();
+        assert_eq!(audio_label, "Audio");
         let text: String = runs.iter().map(|r| r.text.as_str()).collect();
         assert!(text.contains("Photo"), "{text}");
-        assert!(!text.contains("Image"), "{text}");
-        assert!(!text.contains("Video"), "{text}");
         assert!(!text.contains('['), "{text}");
+
+        let r = Rect::new(0, 0, 200, 120);
+        let mut canvas = Canvas::new(200, 120);
+        canvas.clear(r, t.c.bg);
+        draw(&mut canvas, &t, &lay.lines, 0, 0, r, false, None, None);
+        let card = lay.lines.iter().find(|l| l.card.is_some()).unwrap();
+        let frame = card.card.unwrap();
+        assert_eq!(canvas.get(frame.left + 1, 0), t.c.border);
+        assert_eq!(canvas.get(frame.left + frame.width - 2, 0), t.c.border);
+        assert_eq!(canvas.get(frame.left + 2, 2), t.c.surface);
     }
 
     #[test]

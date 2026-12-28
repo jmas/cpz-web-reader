@@ -5,7 +5,7 @@
 //! with no Markdown meaning are unwrapped, so their text stays.
 
 use crate::url::resolve_url;
-use crate::videos::{encode_video_ref, is_direct_video, player_link};
+use crate::videos::{encode_audio_ref, encode_video_ref, is_direct_video, player_link};
 use dom_smoothie::dom_query::NodeId;
 use std::collections::HashMap;
 
@@ -239,6 +239,30 @@ pub fn readable_markdown(html: &str, url: &str) -> Option<(String, String)> {
             });
         let rep = match src {
             Some(src) => video_anchor(&src, &title),
+            None => String::new(),
+        };
+        node.replace_with_html(rep);
+    }
+    for node in doc.select("audio").nodes() {
+        let title = node
+            .attr("title")
+            .or_else(|| node.attr("aria-label"))
+            .map(|s| collapse(&s))
+            .unwrap_or_default();
+        let src = node
+            .attr("src")
+            .and_then(|s| resolve_src(Some(url), s.as_ref()))
+            .or_else(|| {
+                node.descendants().into_iter().find_map(|c| {
+                    c.node_name()
+                        .is_some_and(|n| n.eq_ignore_ascii_case("source"))
+                        .then(|| c.attr("src"))
+                        .flatten()
+                        .and_then(|s| resolve_src(Some(url), s.as_ref()))
+                })
+            });
+        let rep = match src {
+            Some(src) => audio_anchor(&src, &title),
             None => String::new(),
         };
         node.replace_with_html(rep);
@@ -624,6 +648,29 @@ fn markdown_video(out: &mut String, url: &str, title: &str) {
     out.push(')');
 }
 
+fn audio_anchor(url: &str, title: &str) -> String {
+    let label = clean_media_label(title);
+    let label = if label.is_empty() { "Audio" } else { &label };
+    format!(
+        "<p><a href=\"{}\">{}</a></p>",
+        encode_audio_ref(url),
+        escape_html(label)
+    )
+}
+
+fn markdown_audio(out: &mut String, url: &str, title: &str) {
+    let label = clean_media_label(title);
+    out.push('[');
+    if label.is_empty() {
+        out.push_str("Audio");
+    } else {
+        out.push_str(&label);
+    }
+    out.push_str("](");
+    out.push_str(&encode_audio_ref(url));
+    out.push(')');
+}
+
 /// Collapses runs of blank lines and trailing spaces, keeping code fences.
 fn tidy(md: &str) -> String {
     let mut out = String::with_capacity(md.len());
@@ -709,9 +756,9 @@ impl Render<'_> {
             return;
         }
         match n.tag.as_str() {
-            "script" | "style" | "noscript" | "template" | "svg" | "canvas" | "head" | "audio"
-            | "source" | "track" | "map" | "object" | "embed" | "input" | "select" | "option"
-            | "textarea" => {}
+            "script" | "style" | "noscript" | "template" | "svg" | "canvas" | "head" | "source"
+            | "track" | "map" | "object" | "embed" | "input" | "select" | "option" | "textarea" => {
+            }
             "form" | "nav" | "header" | "footer" | "aside" => {
                 if self.full {
                     self.block();
@@ -742,6 +789,28 @@ impl Render<'_> {
                 self.block();
                 if let Some(url) = src {
                     markdown_video(&mut self.out, &url, title);
+                }
+                self.out.push('\n');
+                self.block();
+            }
+            "audio" => {
+                let src = n
+                    .src
+                    .as_deref()
+                    .and_then(|s| resolve_src(self.base, s))
+                    .or_else(|| {
+                        self.dom.nodes[id].children.iter().find_map(|&c| {
+                            let cn = &self.dom.nodes[c];
+                            (cn.tag == "source")
+                                .then_some(cn.src.as_deref())
+                                .flatten()
+                                .and_then(|s| resolve_src(self.base, s))
+                        })
+                    });
+                let title = n.title.as_deref().or(n.aria_label.as_deref()).unwrap_or("");
+                self.block();
+                if let Some(url) = src {
+                    markdown_audio(&mut self.out, &url, title);
                 }
                 self.out.push('\n');
                 self.block();

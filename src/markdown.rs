@@ -3,7 +3,7 @@
 //! shows and for local Markdown files.
 
 use crate::url::resolve_url;
-use crate::videos::decode_video_ref;
+use crate::videos::{decode_audio_ref, decode_video_ref};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link {
@@ -15,6 +15,7 @@ pub struct Link {
 pub enum MediaKind {
     Image,
     Video,
+    Audio,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -481,6 +482,29 @@ fn parse_styled(
                         i = end + 1;
                         continue;
                     }
+                    if let Some(audio_url) = decode_audio_ref(&url) {
+                        push_span(&mut out, &text, &base_style);
+                        text.clear();
+                        let label_text = label_text.trim().to_string();
+                        let shown = if label_text.eq_ignore_ascii_case("audio") {
+                            String::new()
+                        } else {
+                            label_text.clone()
+                        };
+                        let id = media.len();
+                        media.push(Media {
+                            kind: MediaKind::Audio,
+                            url: audio_url,
+                            label: label_text,
+                            link: None,
+                        });
+                        let mut style = base_style.clone();
+                        style.media = Some(id);
+                        style.media_kind = Some(MediaKind::Audio);
+                        push_span(&mut out, &shown, &style);
+                        i = end + 1;
+                        continue;
+                    }
                     if image {
                         push_span(&mut out, &text, &base_style);
                         text.clear();
@@ -768,13 +792,15 @@ mod tests {
     #[test]
     fn videos_become_media_spans_with_their_title() {
         let doc = parse_markdown(
-            "[Demo clip](gh0st-video:https://e.test/v.mp4) and [Video](gh0st-video:https://e.test/other.mp4)",
+            "[Demo clip](gh0st-video:https://e.test/v.mp4) and [Video](gh0st-video:https://e.test/other.mp4) [Audio](gh0st-audio:https://e.test/a.mp3)",
             Some("https://e.test/"),
         );
         assert_eq!(doc.links.len(), 0);
-        assert_eq!(doc.media.len(), 2);
+        assert_eq!(doc.media.len(), 3);
         assert_eq!(doc.media[0].kind, MediaKind::Video);
         assert_eq!(doc.media[0].url, "https://e.test/v.mp4");
+        assert_eq!(doc.media[2].kind, MediaKind::Audio);
+        assert_eq!(doc.media[2].url, "https://e.test/a.mp3");
         let para = match &doc.blocks[0] {
             Block::Paragraph(s) => s,
             _ => panic!("paragraph"),
@@ -786,6 +812,10 @@ mod tests {
         assert!(
             para.iter()
                 .any(|s| s.style.media == Some(1) && s.text.is_empty())
+        );
+        assert!(
+            para.iter()
+                .any(|s| s.style.media == Some(2) && s.text.is_empty())
         );
     }
 

@@ -26,11 +26,21 @@ impl VideoRef {
 
 /// The prefix used inside converted Markdown for a video reference.
 pub const VIDEO_SCHEME: &str = "gh0st-video:";
+/// The prefix used inside converted Markdown for an audio reference.
+pub const AUDIO_SCHEME: &str = "gh0st-audio:";
 
 /// Encodes a video URL so it survives Markdown and HTML attributes as one
 /// token, then decoding it restores the exact address.
 pub fn encode_video_ref(url: &str) -> String {
-    let mut out = String::from(VIDEO_SCHEME);
+    encode_media_ref(VIDEO_SCHEME, url)
+}
+
+pub fn encode_audio_ref(url: &str) -> String {
+    encode_media_ref(AUDIO_SCHEME, url)
+}
+
+fn encode_media_ref(scheme: &str, url: &str) -> String {
+    let mut out = String::from(scheme);
     for b in url.bytes() {
         if b.is_ascii_alphanumeric()
             || matches!(
@@ -47,7 +57,15 @@ pub fn encode_video_ref(url: &str) -> String {
 }
 
 pub fn decode_video_ref(raw: &str) -> Option<String> {
-    let rest = raw.strip_prefix(VIDEO_SCHEME)?;
+    decode_media_ref(VIDEO_SCHEME, raw)
+}
+
+pub fn decode_audio_ref(raw: &str) -> Option<String> {
+    decode_media_ref(AUDIO_SCHEME, raw)
+}
+
+fn decode_media_ref(scheme: &str, raw: &str) -> Option<String> {
+    let rest = raw.strip_prefix(scheme)?;
     let b = rest.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0usize;
@@ -74,6 +92,19 @@ pub fn is_direct_video(url: &str) -> bool {
         .to_ascii_lowercase();
     let ext = path.rsplit('.').next().unwrap_or("");
     matches!(ext, "mp4" | "m4v" | "webm" | "ogv" | "mov" | "mkv")
+}
+
+pub fn is_direct_audio(url: &str) -> bool {
+    let path = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .to_ascii_lowercase();
+    let ext = path.rsplit('.').next().unwrap_or("");
+    matches!(
+        ext,
+        "mp3" | "flac" | "ogg" | "oga" | "wav" | "m4a" | "aac" | "opus" | "weba"
+    )
 }
 
 fn resolve(base: Option<&str>, src: &str) -> Option<String> {
@@ -228,6 +259,61 @@ pub fn extract_videos(html: &str, base: Option<&str>) -> Vec<VideoRef> {
     out
 }
 
+/// Reads `<audio>`, its `<source>` tags and `og:audio` metadata.
+pub fn extract_audios(html: &str, base: Option<&str>) -> Vec<VideoRef> {
+    let doc = Document::from(html.to_string());
+    doc.select("script, style, noscript, template, svg, canvas, nav, footer, aside")
+        .remove();
+    let mut out: Vec<VideoRef> = Vec::new();
+    let push = |url: String, title: String, out: &mut Vec<VideoRef>| {
+        if out.iter().any(|v| v.url == url) {
+            return;
+        }
+        out.push(VideoRef { url, title });
+    };
+    for node in doc.select("meta").nodes() {
+        let prop = node
+            .attr("property")
+            .or_else(|| node.attr("name"))
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if matches!(
+            prop.as_str(),
+            "og:audio" | "og:audio:url" | "og:audio:secure_url"
+        ) && let Some(content) = node.attr("content")
+            && let Some(url) = resolve(base, content.as_ref())
+        {
+            push(url, String::new(), &mut out);
+        }
+    }
+    for node in doc.select("audio").nodes() {
+        let title = node
+            .attr("title")
+            .or_else(|| node.attr("aria-label"))
+            .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+            .unwrap_or_default();
+        if let Some(src) = node.attr("src")
+            && let Some(url) = resolve(base, src.as_ref())
+        {
+            push(url, title.clone(), &mut out);
+        }
+        for child in node.descendants() {
+            if child
+                .node_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("source"))
+                && let Some(src) = child.attr("src")
+                && let Some(url) = resolve(base, src.as_ref())
+            {
+                push(url, title.clone(), &mut out);
+            }
+        }
+        if out.len() >= 40 {
+            break;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,5 +352,27 @@ mod tests {
         assert!(enc.starts_with(VIDEO_SCHEME));
         assert_eq!(decode_video_ref(&enc).as_deref(), Some(url));
         assert!(decode_video_ref("https://example.com/v.mp4").is_none());
+        let audio = encode_audio_ref("https://example.com/song.mp3");
+        assert!(audio.starts_with(AUDIO_SCHEME));
+        assert_eq!(
+            decode_audio_ref(&audio).as_deref(),
+            Some("https://example.com/song.mp3")
+        );
+        assert!(is_direct_audio("https://example.com/song.mp3"));
+        assert!(!is_direct_audio("https://example.com/clip.mp4"));
+    }
+
+    #[test]
+    fn extracts_audio_sources() {
+        let html = r#"<html><body><article>
+            <audio title="Theme" src="/song.mp3"><source src="/song.ogg"></audio>
+            <audio src="/other.wav"></audio>
+            </article></body></html>"#;
+        let audio = extract_audios(html, Some("https://example.com/page"));
+        assert_eq!(audio.len(), 3, "{audio:?}");
+        assert_eq!(audio[0].url, "https://example.com/song.mp3");
+        assert_eq!(audio[0].label(), "Theme");
+        assert_eq!(audio[1].url, "https://example.com/song.ogg");
+        assert_eq!(audio[2].url, "https://example.com/other.wav");
     }
 }
