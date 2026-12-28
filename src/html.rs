@@ -952,6 +952,9 @@ impl Render<'_> {
                         };
                         sub.inline_children(id);
                         let label = collapse(&sub.out);
+                        if label.is_empty() {
+                            return;
+                        }
                         self.out.push('[');
                         self.out.push_str(&label);
                         self.out.push_str("](");
@@ -1054,7 +1057,137 @@ impl Render<'_> {
         }
     }
 
+    fn is_data_table(&self, id: usize) -> bool {
+        let children = &self.dom.nodes[id].children;
+        let mut rows = 0usize;
+        let mut has_th = false;
+        for &c in children {
+            if self.dom.nodes[c].tag != "tr" {
+                continue;
+            }
+            rows += 1;
+            for &cell in &self.dom.nodes[c].children {
+                let tag = self.dom.nodes[cell].tag.as_str();
+                if tag == "th" {
+                    has_th = true;
+                }
+                if tag == "td" || tag == "th" {
+                    if self.has_table_block_desc(cell) {
+                        return false;
+                    }
+                }
+            }
+        }
+        rows > 0 && has_th
+    }
+
+    fn has_table_block_desc(&self, id: usize) -> bool {
+        for &c in &self.dom.nodes[id].children {
+            let tag = self.dom.nodes[c].tag.as_str();
+            if matches!(
+                tag,
+                "table"
+                    | "div"
+                    | "section"
+                    | "article"
+                    | "main"
+                    | "form"
+                    | "ul"
+                    | "ol"
+                    | "h1"
+                    | "h2"
+                    | "h3"
+                    | "h4"
+                    | "h5"
+                    | "h6"
+                    | "blockquote"
+                    | "pre"
+                    | "nav"
+                    | "header"
+                    | "footer"
+                    | "aside"
+            ) || self.has_table_block_desc(c)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn layout_table(&mut self, id: usize) {
+        let rows = self.dom.nodes[id].children.clone();
+        self.block();
+        for row in rows {
+            if self.dom.nodes[row].tag != "tr" {
+                continue;
+            }
+            let cells = self.dom.nodes[row].children.clone();
+            let mut parts: Vec<String> = Vec::new();
+            let mut blocky = false;
+            for cell in cells {
+                let tag = self.dom.nodes[cell].tag.as_str();
+                if tag != "td" && tag != "th" {
+                    continue;
+                }
+                let mut sub = Render {
+                    dom: self.dom,
+                    base: self.base,
+                    out: String::new(),
+                    full: self.full,
+                    chrome: self.chrome,
+                };
+                sub.inline_children(cell);
+                let text = sub.out.trim().to_string();
+                if text.is_empty() {
+                    continue;
+                }
+                if text.contains('\n') {
+                    blocky = true;
+                }
+                parts.push(text);
+            }
+            if parts.is_empty() {
+                continue;
+            }
+            if parts.len() == 1
+                && (parts[0].contains('\n')
+                    || parts[0].starts_with("- ")
+                    || parts[0].starts_with("> "))
+            {
+                blocky = true;
+            }
+            if blocky {
+                for part in parts {
+                    self.block();
+                    self.out.push_str(&part);
+                    self.out.push('\n');
+                    self.block();
+                }
+            } else {
+                let line = parts
+                    .iter()
+                    .map(|p| collapse(p))
+                    .filter(|p| !p.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                if !line.is_empty() {
+                    if !self.out.is_empty() && !self.out.ends_with('\n') {
+                        self.out.push('\n');
+                    }
+                    self.out.push_str("- ");
+                    self.out.push_str(&line);
+                    self.out.push('\n');
+                }
+            }
+        }
+        self.block();
+    }
+
     fn table(&mut self, id: usize) {
+        if !self.is_data_table(id) {
+            self.layout_table(id);
+            return;
+        }
         let rows = self.dom.nodes[id].children.clone();
         let mut table: Vec<Vec<String>> = Vec::new();
         for c in rows {
@@ -1524,6 +1657,19 @@ mod tests {
             md.contains("![Lazy](https://example.com/img/lazy.jpg)"),
             "{md}"
         );
+    }
+
+    #[test]
+    fn layout_tables_stay_as_blocks_instead_of_markdown_tables() {
+        let page = r#"<html><body><table><tr><td>
+            <table><tr><td>1.</td><td><a href="/story">Story title</a></td></tr>
+            <tr><td></td><td>42 points by user</td></tr></table>
+            </td></tr></table></body></html>"#;
+        let (_, md) = html_to_markdown(page, Some("https://example.com/"));
+        assert!(!md.contains("| ---"), "{md}");
+        assert!(md.contains("Story title"), "{md}");
+        assert!(md.contains("42 points by user"), "{md}");
+        assert!(!md.contains("- - "), "{md}");
     }
 
     #[test]
