@@ -1336,3 +1336,36 @@ exit 0
     assert!(d.lint().is_empty(), "{:?}", d.lint());
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn back_restores_scroll_after_opening_a_link_inside_the_article() {
+    let _one = ONE.lock().unwrap();
+    let h = home("scroll-link-back");
+    let page = h.join("long-link.md");
+    let mut body = String::from("# Long page\n\n");
+    for i in 1..=35 {
+        body.push_str(&format!(
+            "Paragraph {i} has enough words to make the article scroll on the small panel.\n\n"
+        ));
+    }
+    body.push_str("A final paragraph with [Next](https://example.com/two) inside it.\n");
+    fs::write(&page, body).unwrap();
+    let curl = h.join("fake-two");
+    let script = "#!/bin/sh\nout=''\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = '-o' ]; then shift; out=\"$1\"; fi\n  shift\ndone\ncat > \"$out\" <<'EOF'\n<!doctype html><html><head><title>Page Two</title></head><body><article><h1>Page Two</h1><p>Enough text for the second page of the reading position test.</p></article></body></html>\nEOF\nprintf '200\\ttext/html; charset=utf-8\\thttps://example.com/two\\n'\nexit 0\n";
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.open(&[page.as_path()]);
+    d.frame();
+    d.keys("end");
+    let before = d.frame().pixels().to_vec();
+    d.keys("tab\nenter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Page Two");
+    d.keys("z");
+    d.frame();
+    assert_eq!(d.title(), "Long page");
+    assert_eq!(d.frame().pixels(), before.as_slice());
+    let _ = fs::remove_dir_all(&h);
+}

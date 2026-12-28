@@ -122,7 +122,7 @@ impl Dom {
         self.nodes.iter().position(|n| n.tag == tag && !n.hidden)
     }
 
-    fn main_root(&self) -> usize {
+    fn main_root(&self, full: bool) -> usize {
         let mut best: Option<(usize, usize)> = None;
         for (i, n) in self.nodes.iter().enumerate() {
             if (n.tag == "article" || n.tag == "main") && !n.hidden {
@@ -132,7 +132,7 @@ impl Dom {
                 }
             }
         }
-        if let Some((i, _)) = best {
+        if !full && let Some((i, _)) = best {
             return i;
         }
         self.find_tag("body")
@@ -161,15 +161,27 @@ impl Dom {
     }
 }
 
-/// Converts an HTML page. `base` resolves relative links.
+/// Converts an HTML page, keeping the article content and dropping page
+/// chrome. `base` resolves relative links.
 pub fn html_to_markdown(html: &str, base: Option<&str>) -> (String, String) {
+    convert_html(html, base, false)
+}
+
+/// Converts every visible part of an HTML page, including its header,
+/// navigation, sidebars and footer. Hidden elements and scripts stay out.
+pub fn visible_page_markdown(html: &str, base: Option<&str>) -> (String, String) {
+    convert_html(html, base, true)
+}
+
+fn convert_html(html: &str, base: Option<&str>, full: bool) -> (String, String) {
     let dom = parse_html(html);
-    let root = dom.main_root();
+    let root = dom.main_root(full);
     let title = dom.title();
     let mut r = Render {
         dom: &dom,
         base,
         out: String::new(),
+        full,
     };
     for &c in &dom.nodes[root].children {
         r.node(c);
@@ -639,6 +651,7 @@ struct Render<'a> {
     dom: &'a Dom,
     base: Option<&'a str>,
     out: String,
+    full: bool,
 }
 
 impl Render<'_> {
@@ -695,9 +708,21 @@ impl Render<'_> {
             return;
         }
         match n.tag.as_str() {
-            "script" | "style" | "noscript" | "template" | "svg" | "canvas" | "form" | "input"
-            | "button" | "select" | "option" | "textarea" | "nav" | "header" | "footer"
-            | "aside" | "audio" | "source" | "track" | "map" | "object" | "embed" => {}
+            "script" | "style" | "noscript" | "template" | "svg" | "canvas" | "head" | "audio"
+            | "source" | "track" | "map" | "object" | "embed" | "input" | "select" | "option"
+            | "textarea" => {}
+            "form" | "nav" | "header" | "footer" | "aside" => {
+                if self.full {
+                    self.block();
+                    self.inline_children(id);
+                    self.block();
+                }
+            }
+            "button" => {
+                if self.full {
+                    self.inline_children(id);
+                }
+            }
             "video" => {
                 let src = n
                     .src
@@ -817,6 +842,7 @@ impl Render<'_> {
                             dom: self.dom,
                             base: self.base,
                             out: String::new(),
+                            full: self.full,
                         };
                         sub.inline_children(id);
                         let label = collapse(&sub.out);
@@ -834,6 +860,7 @@ impl Render<'_> {
                     dom: self.dom,
                     base: self.base,
                     out: String::new(),
+                    full: self.full,
                 };
                 sub.inline_children(id);
                 let inner = sub.out.trim().to_string();
@@ -938,6 +965,7 @@ impl Render<'_> {
                     dom: self.dom,
                     base: self.base,
                     out: String::new(),
+                    full: self.full,
                 };
                 sub.inline_children(cell);
                 let text = sub.out.trim().to_string();
@@ -1165,6 +1193,9 @@ fn attrs_of(attrs: &str) -> Attrs {
             out.hidden = true;
         }
         let decoded = decode_entities(&value);
+        if name == "style" && style_hides(&decoded) {
+            out.hidden = true;
+        }
         match name.as_str() {
             "href" if out.href.is_none() => out.href = Some(decoded),
             "src" if out.src.is_none() => out.src = Some(decoded),
@@ -1175,6 +1206,19 @@ fn attrs_of(attrs: &str) -> Attrs {
         }
     }
     out
+}
+
+fn style_hides(style: &str) -> bool {
+    style.split(';').any(|decl| {
+        let Some((name, value)) = decl.split_once(':') else {
+            return false;
+        };
+        let name = name.trim().to_ascii_lowercase();
+        let value = value.trim().to_ascii_lowercase();
+        (name == "display" && value == "none")
+            || (name == "visibility" && matches!(value.as_str(), "hidden" | "collapse"))
+            || (name == "opacity" && value.parse::<f32>().is_ok_and(|v| v <= 0.0))
+    })
 }
 
 fn add_text(dom: &mut Dom, stack: &[usize], text: &str) {
@@ -1324,6 +1368,47 @@ mod tests {
         assert!(md.contains("Section"), "{md}");
         assert!(!md.contains("Menu noise"), "{md}");
         assert!(!md.contains("Footer noise"), "{md}");
+    }
+
+    #[test]
+    fn full_page_keeps_visible_chrome_and_skips_hidden_text() {
+        let page = r#"<html><head><title>Whole Page</title><style>.x{display:none}</style></head><body>
+            <header>Site header</header>
+            <nav><a href="/a">Menu A</a></nav>
+            <main><article><h1>Whole Page</h1><p>Article text.</p></article></main>
+            <aside>Sidebar note</aside>
+            <footer>Footer note</footer>
+            <div hidden>Hidden attr</div>
+            <div style="display: none">Hidden display</div>
+            <div style="visibility:hidden">Hidden visibility</div>
+            <div aria-hidden="true">Hidden aria</div>
+            <script>alert("Hidden script")</script>
+        </body></html>"#;
+        let (title, full) = visible_page_markdown(page, Some("https://example.com/"));
+        assert_eq!(title, "Whole Page");
+        for want in [
+            "Site header",
+            "Menu A",
+            "Article text.",
+            "Sidebar note",
+            "Footer note",
+        ] {
+            assert!(full.contains(want), "missing {want}: {full}");
+        }
+        for hidden in [
+            "Hidden attr",
+            "Hidden display",
+            "Hidden visibility",
+            "Hidden aria",
+            "Hidden script",
+        ] {
+            assert!(!full.contains(hidden), "kept {hidden}: {full}");
+        }
+        let (_, reader) = html_to_markdown(page, Some("https://example.com/"));
+        assert!(reader.contains("Article text."), "{reader}");
+        assert!(!reader.contains("Site header"), "{reader}");
+        assert!(!reader.contains("Sidebar note"), "{reader}");
+        assert!(!reader.contains("Footer note"), "{reader}");
     }
 
     #[test]

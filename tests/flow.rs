@@ -265,3 +265,40 @@ fn bookmarks_remove_the_selected_row_with_delete_or_chip() {
     assert_eq!(saved, "");
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn full_page_mode_keeps_visible_page_content_and_drops_hidden_text() {
+    let h = home("full-page");
+    let page = h.join("whole.html");
+    fs::write(
+        &page,
+        r#"<!doctype html><html><head><title>Whole Page</title></head>
+        <body>
+        <header>Site header</header>
+        <nav>Menu</nav>
+        <main><article><h1>Whole Page</h1><p>Article text.</p></article></main>
+        <aside>Sidebar note</aside>
+        <footer>Footer note</footer>
+        <div style="display:none">Hidden note</div>
+        </body></html>"#,
+    )
+    .unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()));
+    d.open(&[page.as_path()]);
+    d.frame();
+    assert_eq!(d.title(), "Whole Page");
+    d.keys("y");
+    let text = String::from_utf8(d.clipboard().unwrap().to_vec()).unwrap();
+    for want in [
+        "Site header",
+        "Menu",
+        "Article text.",
+        "Sidebar note",
+        "Footer note",
+    ] {
+        assert!(text.contains(want), "missing {want}: {text}");
+    }
+    assert!(!text.contains("Hidden note"), "{text}");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    let _ = fs::remove_dir_all(&h);
+}

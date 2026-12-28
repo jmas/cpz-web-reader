@@ -3,7 +3,7 @@
 use crate::cache::DiskCache;
 use crate::forms::{Form, Kind as FieldKind, Method, extract_forms};
 use crate::google_news;
-use crate::html::{html_to_markdown, readable_or_fallback};
+use crate::html::{html_to_markdown, readable_or_fallback, visible_page_markdown};
 use crate::images::{ImageRef, decode_image, extract_images};
 use crate::layout::{self, Layout, LinkTarget};
 use crate::markdown::{Doc, MediaKind, parse_markdown};
@@ -23,6 +23,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const APP_ICON: &str = "globe";
 const KEY_ADDRESS: &str = "cpz-web-reader.address";
 const KEY_LANGUAGE: &str = "cpz-web-reader.language";
+const KEY_CONTENT: &str = "cpz-web-reader.content";
+const CONTENT_NAMES: [&str; 2] = ["Reader", "Full page"];
+const CONTENT_CODES: [&str; 2] = ["reader", "full"];
+const DEFAULT_CONTENT_INDEX: usize = 1;
 const DEFAULT_LANGUAGE_INDEX: usize = 1;
 const LANGUAGES: [(&str, &str); 38] = [
     ("Ukrainian", "uk-UA,uk;q=0.9,en-US;q=0.8,en;q=0.7"),
@@ -116,6 +120,7 @@ const CMD_NEXT_LINK: u32 = 52;
 const CMD_OPEN_FOCUSED_LINK: u32 = 53;
 const CMD_COPY_TEXT: u32 = 54;
 const CMD_LANGUAGE: u32 = 55;
+const CMD_CONTENT: u32 = 56;
 
 /// Zoom steps relative to the fitted size.
 const ZOOMS: [f32; 8] = [1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0];
@@ -249,6 +254,7 @@ pub struct WebReader {
     view_stack: Vec<View>,
     address: String,
     language: usize,
+    content_mode: usize,
     scroll: Cell<usize>,
     visible_h: Cell<i32>,
     layout: RefCell<Option<(i32, Layout)>>,
@@ -324,6 +330,7 @@ impl WebReader {
             view_stack: Vec::new(),
             address: String::new(),
             language: DEFAULT_LANGUAGE_INDEX,
+            content_mode: DEFAULT_CONTENT_INDEX,
             scroll: Cell::new(0),
             visible_h: Cell::new(120),
             layout: RefCell::new(None),
@@ -1797,6 +1804,24 @@ impl WebReader {
         }
     }
 
+    fn change_content(&mut self, step: Step, cx: &mut Cx) {
+        let n = CONTENT_NAMES.len();
+        let next = match step {
+            Step::Prev => (self.content_mode + n - 1) % n,
+            Step::Next | Step::Run => (self.content_mode + 1) % n,
+            Step::Nth(i) => i.min(n - 1),
+            _ => self.content_mode,
+        };
+        if next != self.content_mode {
+            self.content_mode = next;
+            cx.settings().set_str(KEY_CONTENT, CONTENT_CODES[next]);
+            cx.toast(&format!("Page content: {}", CONTENT_NAMES[next]));
+            if let Some(url) = self.article.as_ref().and_then(|a| a.url.clone()) {
+                self.begin_navigate(url, false, true, cx);
+            }
+        }
+    }
+
     fn copy_page_text(&mut self, cx: &mut Cx) {
         let Some(text) = self
             .article
@@ -2132,7 +2157,11 @@ impl WebReader {
             Vec::new()
         };
         let (title, markdown) = if is_html {
-            let (t, md) = html_to_markdown(&text, None);
+            let (t, md) = if self.content_mode == 1 {
+                visible_page_markdown(&text, None)
+            } else {
+                html_to_markdown(&text, None)
+            };
             (if t.is_empty() { stem.clone() } else { t }, md)
         } else {
             (stem.clone(), text)
@@ -2389,7 +2418,11 @@ impl WebReader {
             Vec::new()
         };
         let (html_title, mut markdown) = if is_html {
-            readable_or_fallback(&text, &final_url)
+            if self.content_mode == 1 {
+                visible_page_markdown(&text, Some(&final_url))
+            } else {
+                readable_or_fallback(&text, &final_url)
+            }
         } else {
             (String::new(), text)
         };
@@ -2899,6 +2932,11 @@ impl Page for WebReader {
                     .unwrap_or(DEFAULT_LANGUAGE_INDEX),
             };
         }
+        if let Some(code) = cx.settings().get_str(KEY_CONTENT)
+            && let Some(i) = CONTENT_CODES.iter().position(|c| *c == code)
+        {
+            self.content_mode = i;
+        }
         self.bookmarks = self.load_entries("bookmarks.txt");
         self.history_log = self.load_entries("history.txt");
         self.bookmarks_list.set_len(self.bookmarks.len());
@@ -3085,6 +3123,14 @@ impl Page for WebReader {
             Command::choice(CMD_LANGUAGE, "Accept Language", LANGUAGES[self.language].0)
                 .options(LANGUAGES.iter().map(|(name, _)| *name))
                 .keys("Ctrl+l"),
+        );
+        c.add(
+            Command::choice(
+                CMD_CONTENT,
+                "Page content",
+                CONTENT_NAMES[self.content_mode],
+            )
+            .options(CONTENT_NAMES),
         );
         c.add(
             Command::action(CMD_OPEN_CLIPBOARD, "Open clipboard URL")
@@ -3330,6 +3376,7 @@ impl Page for WebReader {
             CMD_COPY_URL => self.copy_url(cx),
             CMD_COPY_TEXT => self.copy_page_text(cx),
             CMD_LANGUAGE => self.change_language(_step, cx),
+            CMD_CONTENT => self.change_content(_step, cx),
             CMD_OPEN_CLIPBOARD => self.open_clipboard_url(cx),
             CMD_BACK => {
                 self.go_back();

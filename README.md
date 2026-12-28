@@ -16,14 +16,15 @@ you fill and submit simple HTML forms.
 - Enter an address. It adds `https://` when the scheme is missing and only
   fetches `http` and `https`. Address starts empty on the start screen;
   past URLs are in History.
-- Readability keeps the article and drops scripts, navigation, infoboxes,
-  table-of-contents blocks, edit links and citation marks. Headings keep
-  their levels, followed by paragraphs, lists, quotes, code and links.
-  Markdown hard line breaks and escaped numbered list markers split
-  listing pages such as Hacker News into separate rows instead of one
-  paragraph. If Readability picks a sidebar or author block without real
-  prose paragraphs on a listing page, the page converter renders the full
-  page instead.
+- Page content defaults to `Full page`: every visible part of the page is
+  rendered, including its header, navigation, sidebars and footer, while
+  hidden elements, scripts, styles and controls stay out. The `Page content`
+  menu row switches to `Reader`, which uses Readability to keep the article
+  and drop page chrome; a thin Readability pick falls back to the page
+  converter. Headings keep their levels, followed by paragraphs, lists,
+  quotes, code and links. Markdown hard line breaks and escaped numbered
+  list markers split listing pages such as Hacker News into separate rows
+  instead of one paragraph.
 - Browser-like requests: desktop User-Agent, `Accept`, `Accept-Language`,
   `Upgrade-Insecure-Requests`, `Sec-Fetch-*`, referer on links and a cookie
   jar in `~/.cache/cpz-web-reader/cookies.txt`. The `Accept Language`
@@ -37,7 +38,8 @@ you fill and submit simple HTML forms.
   Start. Clearing history clears the session Back and Forward stack too.
   Esc cancels a page load, and an error screen retries with `r`.
 - Links in the article can be clicked, or focused with Tab and opened with
-  Enter; Esc clears the focus. Listing cards keep their links: images open
+  Enter; the focused link is drawn inverted so the current link is clear.
+  Esc clears the focus. Listing cards keep their links: images open
   in the viewer with the Link button pointing at their wrapping link, and
   titles dropped by Readability are restored as links. Tab starts at the first item on the current
   screen, or after the current scroll when none are visible, and does the
@@ -113,7 +115,7 @@ you fill and submit simple HTML forms.
 | 5, 6, 7 | Links or Page, Saved or Reload, Address |
 | y | Copy page text to the clipboard |
 | Ctrl+L | Step through the Accept Language list |
-| 8 | Menu: Open address, Open file, Save page, Copy URL, Copy page text, Accept Language, Open clipboard URL, Back, Forward, Reload, Start page, Bookmark, Bookmarks, History, Clear history, Remove from history, Downloads, Delete download, Open Downloads folder, Cancel download, Clear cache, Links, Images, Videos, Forms, Find in page, Next link |
+| 8 | Menu: Open address, Open file, Save page, Copy URL, Copy page text, Accept Language, Page content, Open clipboard URL, Back, Forward, Reload, Start page, Bookmark, Bookmarks, History, Clear history, Remove from history, Downloads, Delete download, Open Downloads folder, Cancel download, Clear cache, Links, Images, Videos, Forms, Find in page, Next link |
 
 ## Build
 

@@ -508,13 +508,13 @@ pub fn draw(
                     let base = y + (line.h + run.font.cap()) / 2;
                     let sx = x + run.x;
                     let w = run.font.measure(&run.text);
-                    if run.target.is_some() && run.target == focus {
+                    let focused = run.target.is_some() && run.target == focus;
+                    if focused {
                         c.fill(
                             Rect::new(sx, y + 2, w.max(1), (line.h - 4).max(2)),
-                            mix(t.c.bg, t.c.accent, 70),
+                            run.color,
                         );
-                    }
-                    if let Some((query, _)) = find {
+                    } else if let Some((query, _)) = find {
                         for (a, b) in find_ranges(&run.text, query) {
                             let px = sx + run.font.measure(&run.text[..a]);
                             let pw = run.font.measure(&run.text[a..b]);
@@ -524,8 +524,9 @@ pub fn draw(
                             );
                         }
                     }
-                    let end = run.font.draw(c, sx, base, &run.text, run.color);
-                    if run.target.is_some() {
+                    let fg = if focused { t.c.bg } else { run.color };
+                    let end = run.font.draw(c, sx, base, &run.text, fg);
+                    if run.target.is_some() && !focused {
                         c.hline(sx, end, base + 2, run.color);
                     }
                 }
@@ -633,4 +634,41 @@ fn find_ranges(hay: &str, query: &str) -> Vec<(usize, usize)> {
         at = b;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::markdown::parse_markdown;
+
+    #[test]
+    fn focused_links_are_drawn_inverted() {
+        let t = Theme::default();
+        let doc = parse_markdown("[link](https://example.com)", None);
+        let lay = layout(&doc, &t, 200);
+        let r = Rect::new(0, 0, 200, 40);
+        let mut plain = Canvas::new(200, 40);
+        plain.clear(r, t.c.bg);
+        draw(&mut plain, &t, &lay.lines, 0, 0, r, false, None, None);
+        let mut focused = Canvas::new(200, 40);
+        focused.clear(r, t.c.bg);
+        draw(
+            &mut focused,
+            &t,
+            &lay.lines,
+            0,
+            0,
+            r,
+            false,
+            Some(LinkTarget::Link(0)),
+            None,
+        );
+        let accent = |c: &Canvas| c.pixels().iter().filter(|p| **p == t.c.accent).count();
+        assert!(
+            accent(&focused) > accent(&plain) + 50,
+            "plain={} focused={}",
+            accent(&plain),
+            accent(&focused)
+        );
+    }
 }
