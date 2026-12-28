@@ -780,7 +780,14 @@ impl Render<'_> {
             "script" | "style" | "noscript" | "template" | "svg" | "canvas" | "head" | "source"
             | "track" | "map" | "object" | "embed" | "input" | "select" | "option" | "textarea" => {
             }
-            "form" | "nav" | "header" | "footer" | "aside" => {
+            "form" => {
+                if self.full {
+                    self.block();
+                    self.inline_children(id);
+                    self.block();
+                }
+            }
+            "nav" | "header" | "footer" | "aside" => {
                 if self.full && !self.chrome {
                     let mut sub = Render {
                         dom: self.dom,
@@ -915,15 +922,26 @@ impl Render<'_> {
                 self.out.push_str(&text);
                 self.out.push('`');
             }
-            "strong" | "b" => {
-                self.out.push_str("**");
-                self.inline_children(id);
-                self.out.push_str("**");
-            }
-            "em" | "i" => {
-                self.out.push('*');
-                self.inline_children(id);
-                self.out.push('*');
+            "strong" | "b" | "em" | "i" => {
+                let mut sub = Render {
+                    dom: self.dom,
+                    base: self.base,
+                    out: String::new(),
+                    full: self.full,
+                    chrome: self.chrome,
+                };
+                sub.inline_children(id);
+                let inner = sub.out.trim();
+                if !inner.is_empty() {
+                    let mark = if matches!(n.tag.as_str(), "strong" | "b") {
+                        "**"
+                    } else {
+                        "*"
+                    };
+                    self.out.push_str(mark);
+                    self.out.push_str(inner);
+                    self.out.push_str(mark);
+                }
             }
             "a" => {
                 let href = n.href.clone();
@@ -1655,6 +1673,23 @@ mod tests {
             md.contains("![Lazy](https://example.com/img/lazy.jpg)"),
             "{md}"
         );
+    }
+
+    #[test]
+    fn empty_icon_tags_leave_no_emphasis_markers_in_links() {
+        let page = r#"<html><body><main><form>
+            <p><a href="/story"><i class="ico-video"></i><i class="ico-photo"></i>Story <b>title</b></a></p>
+            </form></main></body></html>"#;
+        let (_, md) = visible_page_markdown(page, Some("https://example.com/"));
+        assert!(
+            md.contains("[Story **title**](https://example.com/story)"),
+            "{md}"
+        );
+        assert!(!md.contains("****"), "{md}");
+        assert!(!md.contains("> "), "the page form is not chrome: {md}");
+        let doc = crate::markdown::parse_markdown(&md, Some("https://example.com/"));
+        assert_eq!(doc.links.len(), 1);
+        assert_eq!(doc.links[0].text, "Story title");
     }
 
     #[test]

@@ -189,18 +189,31 @@ pub fn parse_markdown(src: &str, base: Option<&str>) -> Doc {
         }
         if trimmed.starts_with('>') {
             let mut text = String::new();
+            let mut paragraphs: Vec<String> = Vec::new();
             while i < lines.len() && lines[i].trim_start().starts_with('>') {
                 let l = lines[i].trim_start();
                 let l = l.strip_prefix('>').unwrap_or(l);
                 let l = l.strip_prefix(' ').unwrap_or(l);
-                if !text.is_empty() {
-                    text.push(' ');
+                let l = l.trim();
+                if l.is_empty() {
+                    if !text.trim().is_empty() {
+                        paragraphs.push(std::mem::take(&mut text));
+                    }
+                } else {
+                    if !text.is_empty() {
+                        text.push(' ');
+                    }
+                    text.push_str(l);
                 }
-                text.push_str(l.trim());
                 i += 1;
             }
-            let spans = parse_inline(text.trim(), base, &mut doc.links, &mut doc.media);
-            doc.blocks.push(Block::Quote(spans));
+            if !text.trim().is_empty() {
+                paragraphs.push(text);
+            }
+            for para in paragraphs {
+                let spans = parse_inline(&para, base, &mut doc.links, &mut doc.media);
+                doc.blocks.push(Block::Quote(spans));
+            }
             continue;
         }
         if let Some((depth, marker, rest)) = list_of(line) {
@@ -408,6 +421,26 @@ fn push_span(out: &mut Vec<Inline>, text: &str, style: &Style) {
     });
 }
 
+fn inside_link_label(src: &str, pos: usize) -> bool {
+    let b = src.as_bytes();
+    let mut i = 0usize;
+    while i < pos && i < b.len() {
+        if b[i] == b'\\' {
+            i += 2;
+            continue;
+        }
+        if b[i] == b'['
+            && let Some(close) = matching_bracket(src, i)
+            && pos < close
+            && src.get(close + 1..close + 2) == Some("(")
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 fn parse_styled(
     src: &str,
     base: Option<&str>,
@@ -452,39 +485,52 @@ fn parse_styled(
                 let after = i + 1;
                 if src[after..].starts_with(&dbl[1..]) {
                     let inner_start = i + 2;
-                    if let Some(rel) = src[inner_start..].find(dbl) {
-                        let inner_end = inner_start + rel;
-                        if inner_end > inner_start {
-                            push_span(&mut out, &text, &base_style);
-                            text.clear();
-                            let mut style = base_style.clone();
-                            style.bold = true;
-                            let inner = parse_styled(
-                                &src[inner_start..inner_end],
-                                base,
-                                links,
-                                media,
-                                style,
-                            );
-                            out.extend(inner);
-                            i = inner_end + 2;
-                            continue;
+                    let mut search = inner_start;
+                    let mut bold_end = None;
+                    while let Some(rel) = src[search..].find(dbl) {
+                        let inner_end = search + rel;
+                        if inner_end > inner_start && !inside_link_label(src, inner_end) {
+                            bold_end = Some(inner_end);
+                            break;
                         }
+                        search = inner_end + dbl.len();
                     }
-                }
-                let single = ch.to_string();
-                if let Some(rel) = src[after..].find(&single) {
-                    let inner_end = after + rel;
-                    if inner_end > after {
+                    if let Some(inner_end) = bold_end {
                         push_span(&mut out, &text, &base_style);
                         text.clear();
                         let mut style = base_style.clone();
-                        style.italic = true;
-                        let inner = parse_styled(&src[after..inner_end], base, links, media, style);
+                        style.bold = true;
+                        let inner =
+                            parse_styled(&src[inner_start..inner_end], base, links, media, style);
                         out.extend(inner);
-                        i = inner_end + 1;
+                        i = inner_end + 2;
                         continue;
                     }
+                    if src[after..].starts_with(&dbl[1..]) {
+                        i = after + 1;
+                        continue;
+                    }
+                }
+                let single = ch.to_string();
+                let mut search = after;
+                let mut italic_end = None;
+                while let Some(rel) = src[search..].find(&single) {
+                    let inner_end = search + rel;
+                    if inner_end > after && !inside_link_label(src, inner_end) {
+                        italic_end = Some(inner_end);
+                        break;
+                    }
+                    search = inner_end + single.len();
+                }
+                if let Some(inner_end) = italic_end {
+                    push_span(&mut out, &text, &base_style);
+                    text.clear();
+                    let mut style = base_style.clone();
+                    style.italic = true;
+                    let inner = parse_styled(&src[after..inner_end], base, links, media, style);
+                    out.extend(inner);
+                    i = inner_end + 1;
+                    continue;
                 }
                 text.push(ch);
                 i += ch.len_utf8();
@@ -643,7 +689,12 @@ fn parse_styled(
                         };
                         let mut style = base_style.clone();
                         style.link = Some(id);
-                        push_span(&mut out, label_text.trim(), &style);
+                        let inner = parse_styled(label, base, links, media, style);
+                        let plain: String = inner.iter().map(|s| s.text.as_str()).collect();
+                        if !plain.trim().is_empty() {
+                            links[id].text = plain.trim().to_string();
+                        }
+                        out.extend(inner);
                     } else {
                         push_span(&mut out, &text, &base_style);
                         text.clear();
@@ -830,6 +881,36 @@ mod tests {
         assert!(text.contains("Logo"), "{text}");
         assert!(!text.contains("[Image"), "{text}");
         assert!(!text.contains("edit"));
+    }
+
+    #[test]
+    fn emphasis_around_broken_labels_does_not_break_links() {
+        let doc = parse_markdown(
+            "СПЕЦТЕМА: [Війна в Ірані**](https://example.com/a) and **bold [link](https://example.com/b)**",
+            Some("https://example.com/"),
+        );
+        assert_eq!(doc.links.len(), 2, "{:?}", doc.links);
+        assert_eq!(doc.links[0].url, "https://example.com/a");
+        let para = match &doc.blocks[0] {
+            Block::Paragraph(s) => s,
+            _ => panic!("paragraph"),
+        };
+        let text: String = para.iter().map(|s| s.text.as_str()).collect();
+        assert!(!text.contains("]("), "{text}");
+        assert!(!text.contains("**"), "{text}");
+        assert!(text.contains("Війна в Ірані"), "{text}");
+    }
+
+    #[test]
+    fn quote_blank_lines_split_paragraphs() {
+        let doc = parse_markdown(
+            "> one [a](https://e.test/a)\n>\n> two [b](https://e.test/b)",
+            Some("https://e.test/"),
+        );
+        assert_eq!(doc.blocks.len(), 2, "{:?}", doc.blocks);
+        assert!(matches!(&doc.blocks[0], Block::Quote(_)));
+        assert!(matches!(&doc.blocks[1], Block::Quote(_)));
+        assert_eq!(doc.links.len(), 2);
     }
 
     #[test]
