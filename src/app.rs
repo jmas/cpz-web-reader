@@ -1540,6 +1540,10 @@ impl WebReader {
                     self.article = None;
                     self.layout.replace(None);
                     self.scroll.set(0);
+                } else if matches!(self.view, View::Article)
+                    && let Some(a) = self.article.as_ref()
+                {
+                    self.scroll.set(a.scroll);
                 }
                 true
             }
@@ -2813,19 +2817,7 @@ impl WebReader {
         let Some((_, lay)) = &*cache else {
             return;
         };
-        let mut first = layout::clamp_first(&lay.lines, r.h, self.scroll.get());
-        loop {
-            let rows = layout::rows_on_screen(&lay.lines, first, r.h);
-            let end = first + rows;
-            if end < lay.lines.len() && end > first + 1 && lay.lines[end - 1].keep_with_next {
-                first += 1;
-                continue;
-            }
-            break;
-        }
-        if first != self.scroll.get() {
-            self.scroll.set(first);
-        }
+        let first = layout::clamp_first(&lay.lines, r.h, self.scroll.get());
         *self.link_rects.borrow_mut() = layout::link_hits(&lay.lines, first, x, r);
         let find_line = self
             .find_matches

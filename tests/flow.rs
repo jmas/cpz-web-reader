@@ -326,3 +326,53 @@ fn esc_goes_back_even_when_a_link_is_focused() {
     assert_eq!(d.title(), "Web Reader");
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn scroll_stays_stable_after_forms_and_over_headings() {
+    let h = home("scroll-stable");
+    let page = h.join("long.html");
+    let mut body = String::from(
+        "<!doctype html><html><head><title>Long Page</title></head><body><article><h1>Long Page</h1><form action=\"https://example.com/search\" method=\"get\" name=\"search\"><input name=\"q\"><input type=\"submit\"></form>",
+    );
+    for i in 1..=18 {
+        body.push_str(&format!(
+            "<h2>Heading {i}</h2><p>Paragraph {i} has enough words to fill a line or two on the small panel and test scrolling.</p>"
+        ));
+    }
+    body.push_str("</article></body></html>");
+    fs::write(&page, &body).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()));
+    d.open(&[page.as_path()]);
+    d.frame();
+    let top = d.frame().pixels().to_vec();
+    // Every down step must be exactly reversible, including near headings.
+    let mut moved = 0;
+    for step in 0..20 {
+        let before = d.frame().pixels().to_vec();
+        d.keys("x");
+        let down = d.frame().pixels().to_vec();
+        if down == before {
+            break;
+        }
+        d.keys("f");
+        let up = d.frame().pixels().to_vec();
+        assert_eq!(up, before, "scroll is not reversible at step {step}");
+        moved += 1;
+    }
+    assert!(moved > 5, "the test page did not scroll");
+    d.keys("x\nx\nx\nx\nx\nx\nx\nx");
+    d.frame();
+    let scrolled = d.frame().pixels().to_vec();
+    d.keys("4");
+    d.frame();
+    assert_eq!(d.title(), "Forms (1)");
+    d.keys("esc");
+    d.frame();
+    assert_eq!(d.title(), "Long Page");
+    assert_eq!(d.frame().pixels(), scrolled.as_slice());
+    // Scroll down, then back up past the return point and all the way to the top.
+    d.keys("x\nx\nf\nf\nf\nf\nf\nf\nf\nf\nf\nf\nf");
+    d.frame();
+    assert_eq!(d.frame().pixels(), top.as_slice());
+    let _ = fs::remove_dir_all(&h);
+}
