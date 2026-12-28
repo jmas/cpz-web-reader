@@ -2059,6 +2059,7 @@ impl WebReader {
             cx.toast("Still loading the page");
             return;
         }
+        let url = unwrap_search_redirect(&url).unwrap_or(url);
         if let Some(prompt) = search_prompt(&url, post.as_deref()) {
             let line = match &prompt.query {
                 Some(query) if !query.trim().is_empty() => format!(
@@ -4356,6 +4357,26 @@ struct SearchPrompt {
 
 const DDG_HTML: &str = "https://html.duckduckgo.com/html/";
 
+/// DuckDuckGo HTML result links go through `/l/?uddg=...`, which answers
+/// with a tiny JavaScript and meta-refresh page. Open the real result URL
+/// directly instead.
+fn unwrap_search_redirect(url: &str) -> Option<String> {
+    let h = host(url);
+    if h != "duckduckgo.com" && !h.ends_with(".duckduckgo.com") {
+        return None;
+    }
+    if !url_path(url).starts_with("/l") {
+        return None;
+    }
+    let target = url_query(url, &["uddg"])?;
+    let target = target.trim();
+    if target.starts_with("http://") || target.starts_with("https://") {
+        Some(target.to_string())
+    } else {
+        None
+    }
+}
+
 fn search_prompt(url: &str, post: Option<&str>) -> Option<SearchPrompt> {
     let h = host(url);
     let engine = search_engine_name(&h)?;
@@ -4770,6 +4791,17 @@ mod tests {
         assert!(!network_error(Some(0)));
         assert!(!network_error(Some(60)));
         assert!(!network_error(None));
+    }
+
+    #[test]
+    fn duckduckgo_result_redirects_are_unwrapped() {
+        let url = "https://duckduckgo.com/l/?uddg=https%3A%2F%2Fnews.ycombinator.com%2F&rut=abc";
+        assert_eq!(
+            unwrap_search_redirect(url).as_deref(),
+            Some("https://news.ycombinator.com/")
+        );
+        assert!(unwrap_search_redirect("https://news.ycombinator.com/").is_none());
+        assert!(unwrap_search_redirect("https://example.com/l/?uddg=https%3A%2F%2Fx").is_none());
     }
 
     #[test]

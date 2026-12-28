@@ -87,7 +87,10 @@ you fill and submit simple HTML forms.
   clipboard, without Markdown markers or link URLs.
 - Find in page (`Ctrl+f`) tints matches, scrolls to the current one and
   steps with `n` and `p`; `Ctrl+Shift+f` clears it.
-- Google News article links answer with a script-only shell; the app
+- DuckDuckGo HTML result links that go through its `uddg` redirect wrapper
+  are opened at the target site directly, since that wrapper is only a
+  tiny JavaScript page. Google News article links answer with a script-only
+  shell; the app
   resolves them through Google News's own decoding endpoint and opens the
   publisher's page. Opening Google, Bing, Brave Search, Startpage, Ecosia,
   Mojeek, Yandex or Yahoo, or submitting their search form, first asks

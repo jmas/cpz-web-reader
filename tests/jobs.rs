@@ -1770,3 +1770,35 @@ fn holding_tab_repeats_without_breaking_the_menu() {
     assert!(d.lint().is_empty(), "{:?}", d.lint());
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn duckduckgo_result_links_open_the_real_site() {
+    let _one = ONE.lock().unwrap();
+    let h = home("ddg-result");
+    let log = h.join("args.txt");
+    let curl = h.join("fake-ddg-result-curl");
+    let script = format!(
+        "#!/bin/sh\nout=''\nlast=''\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = '-o' ]; then out=\"$a\"; fi\n  printf '%s\\n' \"$a\" >> '{log}'\n  prev=\"$a\"\n  last=\"$a\"\ndone\ncat > \"$out\" <<'EOF'\n<!doctype html><html><head><title>Hacker News</title></head><body><article><h1>Hacker News</h1><p>Enough readable text from Hacker News to stay in the reader.</p></article></body></html>\nEOF\nprintf '200\\ttext/html; charset=utf-8\\t%s\\n' \"$last\"\nexit 0\n",
+        log = log.display()
+    );
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.frame();
+    d.keys("enter");
+    d.keys("type https://duckduckgo.com/l/?uddg=https%3A%2F%2Fnews.ycombinator.com%2F&rut=abc");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Hacker News");
+    let args = fs::read_to_string(&log).unwrap();
+    assert!(
+        args.lines().any(|a| a == "https://news.ycombinator.com/"),
+        "{args}"
+    );
+    assert!(
+        !args.lines().any(|a| a.contains("duckduckgo.com/l/")),
+        "{args}"
+    );
+    let _ = fs::remove_dir_all(&h);
+}
