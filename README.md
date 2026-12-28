@@ -43,10 +43,10 @@ you fill and submit simple HTML forms.
   in the viewer with the Link button pointing at their wrapping link, and
   titles dropped by Readability are restored as links. Tab starts at the first item on the current
   screen, or after the current scroll when none are visible, and does the
-  same when the focused item has scrolled away. Images show
-  `[Image: alt]` and videos `[Video: title]` (or `[Image]` / `[Video]`
-  without a label), highlighted like links and opened by click or Tab and
-  Enter. Links lists every link. File links download
+  same when the focused item has scrolled away. Images show an image icon
+  with their alt text if present, and videos show a video icon with their
+  title if present, without brackets. They are highlighted like links and
+  open by click or Tab and Enter. Links lists every link. File links download
   to `~/Downloads`; binary responses to page links are saved there too.
   Downloads lists the folder, newest first, and Enter opens a file in its
   app; a moving progress bar shows loading and saving, with a percentage
@@ -89,8 +89,9 @@ you fill and submit simple HTML forms.
   opens. Google Search still needs JavaScript, so it shows the existing
   explanation when declined. Cloudflare's browser check also needs
   JavaScript, and the app says that instead of a bare 403.
-- Images decode PNG, JPEG and WebP, including WebP alpha; an animated WebP
-  shows its first frame. WebP images up to 16 million pixels are accepted.
+- Images decode PNG, JPEG, WebP and ICO, including WebP and ICO alpha; an
+  animated WebP shows its first frame. ICO files may hold PNG or BMP
+  entries. WebP images up to 16 million pixels are accepted.
   Images in the rendered text load even when the page uses lazy `data-src`
   attributes or puts small images outside the usual image list. When an
   image can't be shown, the viewer explains why and asks whether to save

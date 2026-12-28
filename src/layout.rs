@@ -1,10 +1,14 @@
 //! Lays a document out into rows of styled text for a panel width.
 
-use crate::markdown::{Block, Doc, Inline};
+use crate::markdown::{Block, Doc, Inline, MediaKind};
 use gh0st_app::gfx::color::mix;
 use gh0st_app::gfx::font::Font;
+use gh0st_app::gfx::icon::{IconSize, draw as draw_icon};
 use gh0st_app::gfx::theme::Theme;
 use gh0st_app::gfx::{Canvas, Color, Rect};
+
+const INLINE_ICON: i32 = IconSize::Tiny as i32;
+const INLINE_ICON_GAP: i32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LinkTarget {
@@ -19,6 +23,7 @@ pub struct Run {
     pub font: Font,
     pub color: Color,
     pub target: Option<LinkTarget>,
+    pub icon: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +53,7 @@ struct Part {
     font: Font,
     color: Color,
     target: Option<LinkTarget>,
+    icon: Option<&'static str>,
 }
 
 struct Word {
@@ -175,6 +181,7 @@ pub fn layout(doc: &Doc, t: &Theme, width: i32) -> Layout {
                                 font: t.f.mono,
                                 color: t.c.fg,
                                 target: None,
+                                icon: None,
                             }],
                             h: t.m.note_h,
                             bar: false,
@@ -214,6 +221,21 @@ fn words(spans: &[Inline], t: &Theme, mode: Mode, base_color: Option<Color>) -> 
     let mut cur: Vec<Part> = Vec::new();
     for sp in spans {
         let (font, color) = style_for(&sp.style, t, &mode, base_color);
+        let target = style_target(&sp.style);
+        if let Some(icon) = style_icon(&sp.style) {
+            if !cur.is_empty() {
+                out.push(Word {
+                    parts: std::mem::take(&mut cur),
+                });
+            }
+            cur.push(Part {
+                text: String::new(),
+                font,
+                color,
+                target,
+                icon: Some(icon),
+            });
+        }
         let mut buf = String::new();
         for ch in sp.text.chars() {
             if ch.is_whitespace() {
@@ -222,7 +244,8 @@ fn words(spans: &[Inline], t: &Theme, mode: Mode, base_color: Option<Color>) -> 
                         text: std::mem::take(&mut buf),
                         font,
                         color,
-                        target: style_target(&sp.style),
+                        target,
+                        icon: None,
                     });
                 }
                 if !cur.is_empty() {
@@ -239,7 +262,8 @@ fn words(spans: &[Inline], t: &Theme, mode: Mode, base_color: Option<Color>) -> 
                 text: buf,
                 font,
                 color,
-                target: style_target(&sp.style),
+                target,
+                icon: None,
             });
         }
     }
@@ -247,6 +271,26 @@ fn words(spans: &[Inline], t: &Theme, mode: Mode, base_color: Option<Color>) -> 
         out.push(Word { parts: cur });
     }
     out
+}
+
+fn style_icon(style: &crate::markdown::Style) -> Option<&'static str> {
+    style.media_kind.map(|kind| match kind {
+        MediaKind::Image => "file-image",
+        MediaKind::Video => "file-video",
+    })
+}
+
+fn part_width(icon: Option<&str>, font: &Font, text: &str) -> i32 {
+    let icon_w = if icon.is_some() {
+        INLINE_ICON + INLINE_ICON_GAP
+    } else {
+        0
+    };
+    icon_w + font.measure(text)
+}
+
+fn run_width(run: &Run) -> i32 {
+    part_width(run.icon, &run.font, &run.text)
 }
 
 fn style_target(style: &crate::markdown::Style) -> Option<LinkTarget> {
@@ -335,6 +379,7 @@ fn flow(
                         font: p.font,
                         color: p.color,
                         target: None,
+                        icon: None,
                     });
                     *x += p.width + prefix_gap;
                 }
@@ -345,7 +390,11 @@ fn flow(
     start_line(&mut runs, &mut x, &mut has_word, &mut is_first);
 
     for word in words {
-        let word_w: i32 = word.parts.iter().map(|p| p.font.measure(&p.text)).sum();
+        let word_w: i32 = word
+            .parts
+            .iter()
+            .map(|p| part_width(p.icon, &p.font, &p.text))
+            .sum();
         if has_word && x + space_w + word_w > right {
             lines.push(Line {
                 runs: std::mem::take(&mut runs),
@@ -383,17 +432,19 @@ fn flow(
                         t.c.fg
                     },
                     target: space_target,
+                    icon: None,
                 });
                 x += space_w;
             }
             for part in word.parts {
-                let w = part.font.measure(&part.text);
+                let w = part_width(part.icon, &part.font, &part.text);
                 runs.push(Run {
                     x,
                     text: part.text,
                     font: part.font,
                     color: part.color,
                     target: part.target,
+                    icon: part.icon,
                 });
                 x += w;
             }
@@ -410,6 +461,30 @@ fn flow(
                 start_line(&mut runs, &mut x, &mut has_word, &mut is_first);
             }
             for part in word.parts {
+                if let Some(icon) = part.icon {
+                    let w = part_width(Some(icon), &part.font, &part.text);
+                    if has_word && x + w > right {
+                        lines.push(Line {
+                            runs: std::mem::take(&mut runs),
+                            h: line_h,
+                            bar,
+                            kind,
+                        });
+                        is_first = false;
+                        start_line(&mut runs, &mut x, &mut has_word, &mut is_first);
+                    }
+                    runs.push(Run {
+                        x,
+                        text: part.text,
+                        font: part.font,
+                        color: part.color,
+                        target: part.target,
+                        icon: Some(icon),
+                    });
+                    x += w;
+                    has_word = true;
+                    continue;
+                }
                 let mut buf = String::new();
                 let mut buf_x = x;
                 for ch in part.text.chars() {
@@ -424,6 +499,7 @@ fn flow(
                                 font: part.font,
                                 color: part.color,
                                 target: part.target,
+                                icon: None,
                             });
                         }
                         lines.push(Line {
@@ -449,6 +525,7 @@ fn flow(
                         font: part.font,
                         color: part.color,
                         target: part.target,
+                        icon: None,
                     });
                 }
             }
@@ -526,7 +603,7 @@ pub fn draw(
                 for run in &line.runs {
                     let base = y + (line.h + run.font.cap()) / 2;
                     let sx = x + run.x;
-                    let w = run.font.measure(&run.text);
+                    let w = run_width(run);
                     let focused = run.target.is_some() && run.target == focus;
                     if focused {
                         c.fill(
@@ -544,7 +621,23 @@ pub fn draw(
                         }
                     }
                     let fg = if focused { t.c.bg } else { run.color };
-                    let end = run.font.draw(c, sx, base, &run.text, fg);
+                    let mut tx = sx;
+                    if let Some(icon) = run.icon {
+                        draw_icon(
+                            c,
+                            icon,
+                            IconSize::Tiny,
+                            tx,
+                            y + (line.h - INLINE_ICON) / 2,
+                            fg,
+                        );
+                        tx += INLINE_ICON + INLINE_ICON_GAP;
+                    }
+                    let end = if run.text.is_empty() {
+                        tx
+                    } else {
+                        run.font.draw(c, tx, base, &run.text, fg)
+                    };
                     if run.target.is_some() && !focused {
                         c.hline(sx, end, base + 2, run.color);
                     }
@@ -578,7 +671,7 @@ pub fn link_hits(lines: &[Line], first: usize, x: i32, r: Rect) -> Vec<(Rect, Li
         if matches!(line.kind, Kind::Text | Kind::Code) {
             for run in &line.runs {
                 if let Some(id) = run.target {
-                    let w = run.font.measure(&run.text);
+                    let w = run_width(run);
                     out.push((Rect::new(x + run.x, y, w.max(1), line.h), id));
                 }
             }
@@ -689,6 +782,39 @@ mod tests {
             accent(&plain),
             accent(&focused)
         );
+    }
+
+    #[test]
+    fn media_spans_draw_an_icon_and_alt_text_without_brackets() {
+        let t = Theme::default();
+        let doc = parse_markdown(
+            "![Photo](https://example.com/a.png) [Clip](gh0st-video:https://example.com/v.mp4) ![](https://example.com/b.png)",
+            Some("https://example.com/"),
+        );
+        let lay = layout(&doc, &t, 200);
+        let runs: Vec<&Run> = lay.lines.iter().flat_map(|l| l.runs.iter()).collect();
+        assert!(
+            runs.iter()
+                .any(|r| r.icon == Some("file-image") && r.target == Some(LinkTarget::Media(0)))
+        );
+        assert!(
+            runs.iter()
+                .any(|r| r.icon == Some("file-video") && r.target == Some(LinkTarget::Media(1)))
+        );
+        let clip: String = runs
+            .iter()
+            .filter(|r| r.target == Some(LinkTarget::Media(1)))
+            .map(|r| r.text.as_str())
+            .collect();
+        assert_eq!(clip, "Clip");
+        assert!(runs.iter().any(|r| r.icon == Some("file-image")
+            && r.target == Some(LinkTarget::Media(2))
+            && r.text.is_empty()));
+        let text: String = runs.iter().map(|r| r.text.as_str()).collect();
+        assert!(text.contains("Photo"), "{text}");
+        assert!(!text.contains("Image"), "{text}");
+        assert!(!text.contains("Video"), "{text}");
+        assert!(!text.contains('['), "{text}");
     }
 
     #[test]

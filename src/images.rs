@@ -96,17 +96,7 @@ pub fn extract_images(html: &str, base: Option<&str>) -> Vec<ImageRef> {
         let ext = path.rsplit('.').next().unwrap_or("");
         if matches!(
             ext,
-            "svg"
-                | "ico"
-                | "gif"
-                | "avif"
-                | "bmp"
-                | "tif"
-                | "tiff"
-                | "heic"
-                | "heif"
-                | "jxl"
-                | "apng"
+            "svg" | "gif" | "avif" | "bmp" | "tif" | "tiff" | "heic" | "heif" | "jxl" | "apng"
         ) {
             continue;
         }
@@ -178,6 +168,8 @@ pub fn decode_image(bytes: &[u8], max_w: i32, max_h: i32) -> Result<Image, Strin
         decode_jpeg(bytes, max_w, max_h)
     } else if is_webp(bytes) {
         decode_webp(bytes, max_w, max_h)
+    } else if is_ico(bytes) {
+        decode_ico(bytes, max_w, max_h)
     } else {
         Err("This image format isn't supported yet.".into())
     }
@@ -185,6 +177,184 @@ pub fn decode_image(bytes: &[u8], max_w: i32, max_h: i32) -> Result<Image, Strin
 
 fn is_webp(bytes: &[u8]) -> bool {
     bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP"
+}
+
+fn is_ico(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0, 0, 1, 0])
+}
+
+fn decode_ico(bytes: &[u8], max_w: i32, max_h: i32) -> Result<Image, String> {
+    let count = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+    if count == 0 || bytes.len() < 6 + count * 16 {
+        return Err("Couldn't decode the icon.".into());
+    }
+    let mut entries: Vec<(u32, usize, usize)> = Vec::new();
+    for i in 0..count {
+        let e = 6 + i * 16;
+        let w = if bytes[e] == 0 {
+            256u32
+        } else {
+            bytes[e] as u32
+        };
+        let h = if bytes[e + 1] == 0 {
+            256u32
+        } else {
+            bytes[e + 1] as u32
+        };
+        let size =
+            u32::from_le_bytes(bytes[e + 8..e + 12].try_into().ok().unwrap_or([0; 4])) as usize;
+        let off =
+            u32::from_le_bytes(bytes[e + 12..e + 16].try_into().ok().unwrap_or([0; 4])) as usize;
+        if size > 0 && off <= bytes.len() && size <= bytes.len() - off {
+            entries.push((w.saturating_mul(h), off, size));
+        }
+    }
+    entries.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let mut last_err = "Couldn't decode the icon.".to_string();
+    for (_, off, size) in entries {
+        let data = &bytes[off..off + size];
+        let result = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+            decode_png(data, max_w, max_h)
+        } else {
+            decode_ico_dib(data, max_w, max_h)
+        };
+        match result {
+            Ok(img) => return Ok(img),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
+}
+
+fn decode_ico_dib(data: &[u8], max_w: i32, max_h: i32) -> Result<Image, String> {
+    if data.len() < 40 {
+        return Err("Couldn't decode the icon.".into());
+    }
+    let header = u32::from_le_bytes([data[0], data[1], data[2], data[3]]) as usize;
+    if !(40..=data.len()).contains(&header) {
+        return Err("Couldn't decode the icon.".into());
+    }
+    let width_i = i32::from_le_bytes(data[4..8].try_into().unwrap());
+    let height_i = i32::from_le_bytes(data[8..12].try_into().unwrap());
+    if width_i <= 0 || height_i == 0 {
+        return Err("Couldn't decode the icon.".into());
+    }
+    let width = width_i as usize;
+    let height = if height_i > 0 {
+        (height_i as usize / 2).max(1)
+    } else {
+        (-height_i) as usize
+    };
+    if width > 512 || height > 512 || width.saturating_mul(height) > 16_000_000 {
+        return Err("The image is too large.".into());
+    }
+    let bpp = u16::from_le_bytes([data[14], data[15]]) as usize;
+    let compression = u32::from_le_bytes(data[16..20].try_into().unwrap());
+    if compression != 0 || !matches!(bpp, 1 | 4 | 8 | 24 | 32) {
+        return Err("Couldn't decode the icon.".into());
+    }
+    let colors = u32::from_le_bytes(data[32..36].try_into().unwrap()) as usize;
+    let palette_len = if bpp <= 8 {
+        if colors == 0 {
+            1usize << bpp
+        } else {
+            colors.min(256)
+        }
+    } else {
+        0
+    };
+    let palette_off = header;
+    let pixel_off = palette_off
+        .checked_add(palette_len.saturating_mul(4))
+        .ok_or("Couldn't decode the icon.")?;
+    let row_bytes = (width * bpp).div_ceil(8);
+    let stride = row_bytes.div_ceil(4) * 4;
+    let pixel_len = stride
+        .checked_mul(height)
+        .ok_or("Couldn't decode the icon.")?;
+    if pixel_off.saturating_add(pixel_len) > data.len() {
+        return Err("Couldn't decode the icon.".into());
+    }
+    let mask_off = pixel_off.saturating_add(pixel_len);
+    let mask_stride = width.div_ceil(32) * 4;
+    let has_mask = mask_off.saturating_add(mask_stride.saturating_mul(height)) <= data.len();
+    let palette = &data[palette_off..palette_off + palette_len * 4];
+    let mut rgba = vec![0u8; width * height * 4];
+    let mut any_alpha = false;
+    for y in 0..height {
+        let src_row = height - 1 - y;
+        let row = pixel_off + src_row * stride;
+        let mask_row = mask_off + src_row * mask_stride;
+        for x in 0..width {
+            let (r, g, b, mut a) = match bpp {
+                32 => {
+                    let i = row + x * 4;
+                    (data[i + 2], data[i + 1], data[i], data[i + 3])
+                }
+                24 => {
+                    let i = row + x * 3;
+                    let a = if has_mask && mask_bit(data, mask_row, x) {
+                        0
+                    } else {
+                        255
+                    };
+                    (data[i + 2], data[i + 1], data[i], a)
+                }
+                _ => {
+                    let bit = x * bpp;
+                    let byte = data[row + bit / 8];
+                    let shift = 8 - bpp - (bit % 8);
+                    let idx = (byte >> shift) & ((1u8 << bpp) - 1);
+                    let p = idx as usize * 4;
+                    let a = if has_mask && mask_bit(data, mask_row, x) {
+                        0
+                    } else {
+                        255
+                    };
+                    let (r, g, b) = if p + 3 <= palette.len() {
+                        (palette[p + 2], palette[p + 1], palette[p])
+                    } else {
+                        (0, 0, 0)
+                    };
+                    (r, g, b, a)
+                }
+            };
+            if bpp == 32 {
+                if a != 0 {
+                    any_alpha = true;
+                }
+                if has_mask && mask_bit(data, mask_row, x) {
+                    a = 0;
+                }
+            }
+            let i = (y * width + x) * 4;
+            rgba[i] = r;
+            rgba[i + 1] = g;
+            rgba[i + 2] = b;
+            rgba[i + 3] = a;
+        }
+    }
+    if bpp == 32 && !any_alpha {
+        for y in 0..height {
+            let src_row = height - 1 - y;
+            let mask_row = mask_off + src_row * mask_stride;
+            for x in 0..width {
+                let a = if has_mask && mask_bit(data, mask_row, x) {
+                    0
+                } else {
+                    255
+                };
+                rgba[(y * width + x) * 4 + 3] = a;
+            }
+        }
+    }
+    let (tw, th) = fit_dims(width as u32, height as u32, max_w, max_h);
+    Ok(scale_rgba(&rgba, width, height, tw as usize, th as usize))
+}
+
+fn mask_bit(data: &[u8], row: usize, x: usize) -> bool {
+    let byte = data.get(row + x / 8).copied().unwrap_or(0);
+    byte & (0x80 >> (x % 8)) != 0
 }
 
 fn decode_webp(bytes: &[u8], max_w: i32, max_h: i32) -> Result<Image, String> {
@@ -490,6 +660,40 @@ mod tests {
         assert_eq!(imgs.len(), 2, "{imgs:?}");
         assert_eq!(imgs[0].url, "https://example.com/img/lazy.jpg");
         assert_eq!(imgs[1].url, "https://example.com/img/other.png");
+    }
+
+    #[test]
+    fn decodes_ico_dib_and_png_entries() {
+        // 2x2 32-bit icon: red, green / blue, transparent.
+        let mut ico = vec![0u8, 0, 1, 0, 1, 0];
+        ico.extend_from_slice(&[2, 2, 0, 0, 1, 0, 32, 0]);
+        ico.extend_from_slice(&56u32.to_le_bytes());
+        ico.extend_from_slice(&22u32.to_le_bytes());
+        ico.extend_from_slice(&40u32.to_le_bytes());
+        ico.extend_from_slice(&2i32.to_le_bytes());
+        ico.extend_from_slice(&4i32.to_le_bytes());
+        ico.extend_from_slice(&1u16.to_le_bytes());
+        ico.extend_from_slice(&32u16.to_le_bytes());
+        ico.extend_from_slice(&0u32.to_le_bytes());
+        ico.extend_from_slice(&[0u8; 20]);
+        // Bottom-up rows: blue, transparent / red, green (BGRA).
+        ico.extend_from_slice(&[255, 0, 0, 255, 0, 0, 0, 0]);
+        ico.extend_from_slice(&[0, 0, 255, 255, 0, 255, 0, 255]);
+        let img = decode_image(&ico, 2, 2).unwrap();
+        assert_eq!((img.w, img.h), (2, 2));
+        assert_eq!(img.px[0], rgb(255, 0, 0));
+        assert_eq!(img.px[1], rgb(0, 255, 0));
+        assert_eq!(img.px[2], rgb(0, 0, 255));
+        assert_eq!(img.alpha, vec![255, 255, 255, 0]);
+
+        let png = include_bytes!("../icon.png");
+        let mut png_ico = vec![0u8, 0, 1, 0, 1, 0];
+        png_ico.extend_from_slice(&[32, 32, 0, 0, 1, 0, 32, 0]);
+        png_ico.extend_from_slice(&(png.len() as u32).to_le_bytes());
+        png_ico.extend_from_slice(&22u32.to_le_bytes());
+        png_ico.extend_from_slice(png);
+        let decoded = decode_image(&png_ico, 32, 32).unwrap();
+        assert!(decoded.w > 0 && decoded.h > 0);
     }
 
     #[test]

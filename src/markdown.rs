@@ -33,6 +33,7 @@ pub struct Style {
     pub code: bool,
     pub link: Option<usize>,
     pub media: Option<usize>,
+    pub media_kind: Option<MediaKind>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -304,7 +305,7 @@ fn parse_inline(
 }
 
 fn push_span(out: &mut Vec<Inline>, text: &str, style: &Style) {
-    if text.is_empty() {
+    if text.is_empty() && style.media.is_none() {
         return;
     }
     if let Some(last) = out.last_mut()
@@ -415,11 +416,6 @@ fn parse_styled(
                             }
                         }
                     };
-                    let shown = if label.is_empty() {
-                        "[Image]".to_string()
-                    } else {
-                        format!("[Image: {label}]")
-                    };
                     if let Some(url) = resolved {
                         push_span(&mut out, &text, &base_style);
                         text.clear();
@@ -427,14 +423,15 @@ fn parse_styled(
                         media.push(Media {
                             kind: MediaKind::Image,
                             url,
-                            label,
+                            label: label.clone(),
                             link: None,
                         });
                         let mut style = base_style.clone();
                         style.media = Some(id);
-                        push_span(&mut out, &shown, &style);
-                    } else {
-                        text.push_str(&shown);
+                        style.media_kind = Some(MediaKind::Image);
+                        push_span(&mut out, &label, &style);
+                    } else if !label.is_empty() {
+                        text.push_str(&label);
                     }
                     i = end;
                 } else {
@@ -465,12 +462,11 @@ fn parse_styled(
                         push_span(&mut out, &text, &base_style);
                         text.clear();
                         let label_text = label_text.trim().to_string();
-                        let shown =
-                            if label_text.is_empty() || label_text.eq_ignore_ascii_case("video") {
-                                "[Video]".to_string()
-                            } else {
-                                format!("[Video: {label_text}]")
-                            };
+                        let shown = if label_text.eq_ignore_ascii_case("video") {
+                            String::new()
+                        } else {
+                            label_text.clone()
+                        };
                         let id = media.len();
                         media.push(Media {
                             kind: MediaKind::Video,
@@ -480,6 +476,7 @@ fn parse_styled(
                         });
                         let mut style = base_style.clone();
                         style.media = Some(id);
+                        style.media_kind = Some(MediaKind::Video);
                         push_span(&mut out, &shown, &style);
                         i = end + 1;
                         continue;
@@ -719,7 +716,8 @@ mod tests {
         };
         let text: String = para.iter().map(|s| s.text.as_str()).collect();
         assert!(text.contains("Rust"));
-        assert!(text.contains("[Image: Logo]"), "{text}");
+        assert!(text.contains("Logo"), "{text}");
+        assert!(!text.contains("[Image"), "{text}");
         assert!(!text.contains("edit"));
     }
 
@@ -763,7 +761,8 @@ mod tests {
             _ => panic!("paragraph"),
         };
         let text: String = para.iter().map(|s| s.text.as_str()).collect();
-        assert!(text.contains("[Image: A picture]"), "{text}");
+        assert!(text.contains("A picture"), "{text}");
+        assert!(!text.contains("[Image"), "{text}");
     }
 
     #[test]
@@ -781,9 +780,13 @@ mod tests {
             _ => panic!("paragraph"),
         };
         let text: String = para.iter().map(|s| s.text.as_str()).collect();
-        assert!(text.contains("[Video: Demo clip]"), "{text}");
-        assert!(text.contains("[Video]"), "{text}");
+        assert!(text.contains("Demo clip"), "{text}");
+        assert!(!text.contains("[Video"), "{text}");
         assert!(para.iter().any(|s| s.style.media == Some(0)));
+        assert!(
+            para.iter()
+                .any(|s| s.style.media == Some(1) && s.text.is_empty())
+        );
     }
 
     #[test]

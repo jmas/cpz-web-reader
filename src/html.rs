@@ -239,7 +239,7 @@ pub fn readable_markdown(html: &str, url: &str) -> Option<(String, String)> {
             });
         let rep = match src {
             Some(src) => video_anchor(&src, &title),
-            None => "<p>[Video]</p>".to_string(),
+            None => String::new(),
         };
         node.replace_with_html(rep);
     }
@@ -740,9 +740,8 @@ impl Render<'_> {
                     });
                 let title = n.title.as_deref().or(n.aria_label.as_deref()).unwrap_or("");
                 self.block();
-                match src {
-                    Some(url) => markdown_video(&mut self.out, &url, title),
-                    None => self.out.push_str("[Video]"),
+                if let Some(url) = src {
+                    markdown_video(&mut self.out, &url, title);
                 }
                 self.out.push('\n');
                 self.block();
@@ -769,11 +768,7 @@ impl Render<'_> {
                         self.out.push_str(&url);
                         self.out.push(')');
                     }
-                    None if !alt.is_empty() => {
-                        self.out.push_str("[Image: ");
-                        self.out.push_str(&alt);
-                        self.out.push(']');
-                    }
+                    None if !alt.is_empty() => self.out.push_str(&alt),
                     None => {}
                 }
             }
