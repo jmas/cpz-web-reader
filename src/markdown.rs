@@ -482,6 +482,17 @@ fn parse_styled(
                 }
             }
             '*' | '_' => {
+                if ch == '_' {
+                    let prev = src[..i].chars().next_back();
+                    let next = src[i + 1..].chars().next();
+                    if prev.is_some_and(char::is_alphanumeric)
+                        && next.is_some_and(char::is_alphanumeric)
+                    {
+                        text.push('_');
+                        i += 1;
+                        continue;
+                    }
+                }
                 let dbl = if ch == '*' { "**" } else { "__" };
                 let after = i + 1;
                 if src[after..].starts_with(&dbl[1..]) {

@@ -708,7 +708,8 @@ fn flow(
             }
         };
         let word_w: i32 = word.parts.iter().map(|p| p.font.measure(&p.text)).sum();
-        if has_word && x + space_w + word_w > right {
+        let fresh_x = cont_x.max(first_x);
+        if has_word && x + space_w + word_w > right && word_w <= right - fresh_x {
             lines.push(Line {
                 runs: std::mem::take(&mut runs),
                 h: line_h,
@@ -768,16 +769,57 @@ fn flow(
             has_word = true;
         } else {
             if has_word {
-                lines.push(Line {
-                    runs: std::mem::take(&mut runs),
-                    h: line_h,
-                    bar,
-                    kind,
-                    card: None,
-                    keep_with_next: false,
-                });
-                is_first = false;
-                start_line(&mut runs, &mut x, &mut has_word, &mut is_first);
+                let first_w = word
+                    .parts
+                    .first()
+                    .and_then(|p| p.text.chars().next())
+                    .map(|ch| {
+                        let mut one = [0u8; 4];
+                        word.parts[0].font.measure(ch.encode_utf8(&mut one))
+                    })
+                    .unwrap_or(0);
+                if x + space_w + first_w <= right {
+                    let next_target = word
+                        .parts
+                        .first()
+                        .and_then(|p| p.target)
+                        .filter(|t| word.parts.iter().all(|p| p.target == Some(*t)));
+                    let prev_target = runs
+                        .iter()
+                        .rev()
+                        .find(|r| !r.text.trim().is_empty())
+                        .and_then(|r| r.target);
+                    let space_target = if next_target.is_some() && next_target == prev_target {
+                        next_target
+                    } else {
+                        None
+                    };
+                    runs.push(Run {
+                        x,
+                        text: " ".to_string(),
+                        font: primary,
+                        color: if space_target.is_some() {
+                            t.c.accent
+                        } else {
+                            t.c.fg
+                        },
+                        target: space_target,
+                        icon: None,
+                        chip: false,
+                    });
+                    x += space_w;
+                } else {
+                    lines.push(Line {
+                        runs: std::mem::take(&mut runs),
+                        h: line_h,
+                        bar,
+                        kind,
+                        card: None,
+                        keep_with_next: false,
+                    });
+                    is_first = false;
+                    start_line(&mut runs, &mut x, &mut has_word, &mut is_first);
+                }
             }
             for part in word.parts {
                 let mut buf = String::new();
@@ -1310,6 +1352,45 @@ mod tests {
                 .iter()
                 .any(|l| l.kind == Kind::Code && l.card.is_some()),
             "code blocks are framed"
+        );
+    }
+
+    #[test]
+    fn inline_ico_stays_on_the_same_line_as_a_long_url() {
+        let t = Theme::default();
+        let doc = parse_markdown(
+            "[![](https://example.com/icon.ico)](https://example.com/page) [en.wikipedia.org/wiki/Large_language_model](https://example.com/page)",
+            Some("https://example.com/"),
+        );
+        let lay = layout(&doc, &t, 300);
+        let icon_line = lay
+            .lines
+            .iter()
+            .find(|l| {
+                l.runs
+                    .iter()
+                    .any(|r| r.target == Some(LinkTarget::Media(0)))
+            })
+            .expect("icon line");
+        let text: String = icon_line.runs.iter().map(|r| r.text.as_str()).collect();
+        assert!(
+            text.contains("en.wikipedia.org/wiki/Large_langua"),
+            "{:?}",
+            icon_line
+                .runs
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect::<Vec<_>>()
+        );
+        let all: String = lay
+            .lines
+            .iter()
+            .flat_map(|l| l.runs.iter())
+            .map(|r| r.text.as_str())
+            .collect();
+        assert!(
+            all.contains("en.wikipedia.org/wiki/Large_language_model"),
+            "underscores stay in the URL: {all:?}"
         );
     }
 
