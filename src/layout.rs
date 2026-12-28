@@ -9,6 +9,8 @@ use gh0st_app::gfx::{Canvas, Color, Rect};
 
 const INLINE_ICON: i32 = IconSize::Tiny as i32;
 const INLINE_ICON_GAP: i32 = 3;
+const INLINE_CHIP_PAD: i32 = 4;
+const INLINE_CHIP_GAP: i32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LinkTarget {
@@ -24,6 +26,7 @@ pub struct Run {
     pub color: Color,
     pub target: Option<LinkTarget>,
     pub icon: Option<&'static str>,
+    pub chip: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,6 +205,7 @@ pub fn layout(doc: &Doc, t: &Theme, width: i32) -> Layout {
                                 color: t.c.fg,
                                 target: None,
                                 icon: None,
+                                chip: false,
                             }],
                             h: t.m.note_h,
                             bar: false,
@@ -312,12 +316,28 @@ fn media_fallback(kind: MediaKind) -> &'static str {
 }
 
 fn run_width(run: &Run) -> i32 {
+    if run.chip {
+        return INLINE_CHIP_PAD * 2 + INLINE_ICON + INLINE_CHIP_GAP + run.font.measure(&run.text);
+    }
     let icon_w = if run.icon.is_some() {
         INLINE_ICON + INLINE_ICON_GAP
     } else {
         0
     };
     icon_w + run.font.measure(&run.text)
+}
+
+fn media_label(media: &MediaItem) -> String {
+    if media.label.trim().is_empty() {
+        media_fallback(media.kind).to_string()
+    } else {
+        media.label.trim().to_string()
+    }
+}
+
+fn media_chip_width(media: &MediaItem, t: &Theme) -> i32 {
+    let label = media_label(media);
+    INLINE_CHIP_PAD * 2 + INLINE_ICON + INLINE_CHIP_GAP + t.f.small.measure(&label)
 }
 
 fn media_cards(media: &MediaItem, t: &Theme, left: i32, right: i32) -> Vec<Line> {
@@ -327,11 +347,7 @@ fn media_cards(media: &MediaItem, t: &Theme, left: i32, right: i32) -> Vec<Line>
     let text_x = left + pad + icon_w;
     let text_w = (right - pad - text_x).max(20);
     let font = t.f.small;
-    let label = if media.label.trim().is_empty() {
-        media_fallback(media.kind).to_string()
-    } else {
-        media.label.trim().to_string()
-    };
+    let label = media_label(media);
     let mut wrapped = Vec::new();
     for line in font.wrap(&label, text_w) {
         if font.measure(&line) > text_w {
@@ -358,6 +374,7 @@ fn media_cards(media: &MediaItem, t: &Theme, left: i32, right: i32) -> Vec<Line>
                     color: t.c.accent,
                     target: Some(media.target),
                     icon: Some(media_icon(media.kind)),
+                    chip: false,
                 });
             }
             if !text.is_empty() {
@@ -368,6 +385,7 @@ fn media_cards(media: &MediaItem, t: &Theme, left: i32, right: i32) -> Vec<Line>
                     color: t.c.fg,
                     target: Some(media.target),
                     icon: None,
+                    chip: false,
                 });
             }
             Line {
@@ -474,6 +492,7 @@ fn flow(
                         color: p.color,
                         target: None,
                         icon: None,
+                        chip: false,
                     });
                     *x += p.width + prefix_gap;
                 }
@@ -487,6 +506,68 @@ fn flow(
         let word = match item {
             Item::Text(word) => word,
             Item::Media(media) => {
+                let chip_w = media_chip_width(&media, t);
+                let here_fits = if has_word {
+                    x + space_w + chip_w <= right
+                } else {
+                    x + chip_w <= right
+                };
+                if here_fits {
+                    if has_word {
+                        runs.push(Run {
+                            x,
+                            text: " ".to_string(),
+                            font: primary,
+                            color: t.c.fg,
+                            target: None,
+                            icon: None,
+                            chip: false,
+                        });
+                        x += space_w;
+                    }
+                    runs.push(Run {
+                        x,
+                        text: media_label(&media),
+                        font: t.f.small,
+                        color: t.c.fg,
+                        target: Some(media.target),
+                        icon: Some(media_icon(media.kind)),
+                        chip: true,
+                    });
+                    x += chip_w;
+                    has_word = true;
+                    continue;
+                }
+                let fresh_x = if is_first {
+                    first_x
+                } else {
+                    cont_x.max(first_x)
+                };
+                if chip_w <= right - fresh_x {
+                    if has_word || !runs.is_empty() {
+                        lines.push(Line {
+                            runs: std::mem::take(&mut runs),
+                            h: line_h,
+                            bar,
+                            kind,
+                            card: None,
+                        });
+                    }
+                    is_first = false;
+                    start_line(&mut runs, &mut x, &mut has_word, &mut is_first);
+                    runs.push(Run {
+                        x,
+                        text: media_label(&media),
+                        font: t.f.small,
+                        color: t.c.fg,
+                        target: Some(media.target),
+                        icon: Some(media_icon(media.kind)),
+                        chip: true,
+                    });
+                    x += chip_w;
+                    has_word = true;
+                    continue;
+                }
                 if has_word || !runs.is_empty() {
                     lines.push(Line {
                         runs: std::mem::take(&mut runs),
@@ -544,6 +625,7 @@ fn flow(
                     },
                     target: space_target,
                     icon: None,
+                    chip: false,
                 });
                 x += space_w;
             }
@@ -556,6 +638,7 @@ fn flow(
                     color: part.color,
                     target: part.target,
                     icon: None,
+                    chip: false,
                 });
                 x += w;
             }
@@ -588,6 +671,7 @@ fn flow(
                                 color: part.color,
                                 target: part.target,
                                 icon: None,
+                                chip: false,
                             });
                         }
                         lines.push(Line {
@@ -615,6 +699,7 @@ fn flow(
                         color: part.color,
                         target: part.target,
                         icon: None,
+                        chip: false,
                     });
                 }
             }
@@ -731,6 +816,34 @@ pub fn draw(
                     let sx = x + run.x;
                     let w = run_width(run);
                     let focused = run.target.is_some() && run.target == focus;
+                    if run.chip {
+                        let frame = Rect::new(sx, y + 1, w.max(1), (line.h - 2).max(1));
+                        let fill = if focused { t.c.accent } else { t.c.surface };
+                        let edge = if focused { t.c.accent } else { t.c.border };
+                        c.fill(frame, fill);
+                        c.hline(frame.x, frame.right() - 1, frame.y, edge);
+                        c.hline(frame.x, frame.right() - 1, frame.bottom() - 1, edge);
+                        c.vline(frame.x, frame.y, frame.bottom() - 1, edge);
+                        c.vline(frame.right() - 1, frame.y, frame.bottom() - 1, edge);
+                        let fg = if focused { t.c.bg } else { t.c.fg };
+                        let icon_fg = if focused { t.c.bg } else { t.c.accent };
+                        let ix = sx + INLINE_CHIP_PAD;
+                        if let Some(icon) = run.icon {
+                            draw_icon(
+                                c,
+                                icon,
+                                IconSize::Tiny,
+                                ix,
+                                y + (line.h - INLINE_ICON) / 2,
+                                icon_fg,
+                            );
+                        }
+                        let tx = ix + INLINE_ICON + INLINE_CHIP_GAP;
+                        if !run.text.is_empty() {
+                            run.font.draw(c, tx, base, &run.text, fg);
+                        }
+                        continue;
+                    }
                     if focused {
                         c.fill(
                             Rect::new(sx, y + 2, w.max(1), (line.h - 4).max(2)),
@@ -916,62 +1029,72 @@ mod tests {
     }
 
     #[test]
-    fn media_spans_draw_an_icon_and_alt_text_without_brackets() {
+    fn media_spans_draw_inline_framed_chips_with_fallback_labels() {
         let t = Theme::default();
         let doc = parse_markdown(
-            "![Photo](https://example.com/a.png) [](gh0st-video:https://example.com/v.mp4) ![](https://example.com/b.png) [](gh0st-audio:https://example.com/s.mp3)",
+            "Before ![Photo](https://example.com/a.png) after ![](https://example.com/b.png) [](gh0st-video:https://example.com/v.mp4) [](gh0st-audio:https://example.com/s.mp3) end",
             Some("https://example.com/"),
         );
-        let lay = layout(&doc, &t, 200);
-        assert_eq!(
-            lay.lines.iter().filter(|l| l.card.is_some()).count(),
-            4,
-            "each media item is a framed object"
-        );
+        let lay = layout(&doc, &t, 500);
+        assert_eq!(lay.lines.len(), 1, "short media chips stay inline");
+        assert!(lay.lines.iter().all(|l| l.card.is_none()));
         let runs: Vec<&Run> = lay.lines.iter().flat_map(|l| l.runs.iter()).collect();
-        assert!(
-            runs.iter()
-                .any(|r| r.icon == Some("file-image") && r.target == Some(LinkTarget::Media(0)))
-        );
-        let clip: String = runs
-            .iter()
-            .filter(|r| r.target == Some(LinkTarget::Media(1)))
-            .map(|r| r.text.as_str())
-            .collect();
-        assert_eq!(clip, "Video");
-        assert!(
-            runs.iter()
-                .any(|r| r.icon == Some("file-image") && r.target == Some(LinkTarget::Media(2)))
-        );
-        let image_label: String = runs
-            .iter()
-            .filter(|r| r.target == Some(LinkTarget::Media(2)))
-            .map(|r| r.text.as_str())
-            .collect();
-        assert_eq!(image_label, "Image");
-        assert!(
-            runs.iter()
-                .any(|r| r.icon == Some("file-music") && r.target == Some(LinkTarget::Media(3)))
-        );
-        let audio_label: String = runs
-            .iter()
-            .filter(|r| r.target == Some(LinkTarget::Media(3)))
-            .map(|r| r.text.as_str())
-            .collect();
-        assert_eq!(audio_label, "Audio");
-        let text: String = runs.iter().map(|r| r.text.as_str()).collect();
-        assert!(text.contains("Photo"), "{text}");
-        assert!(!text.contains('['), "{text}");
+        let chips: Vec<&&Run> = runs.iter().filter(|r| r.chip).collect();
+        assert_eq!(chips.len(), 4);
+        assert_eq!(chips[0].text, "Photo");
+        assert_eq!(chips[0].icon, Some("file-image"));
+        assert_eq!(chips[1].text, "Image");
+        assert_eq!(chips[1].icon, Some("file-image"));
+        assert_eq!(chips[2].text, "Video");
+        assert_eq!(chips[2].icon, Some("file-video"));
+        assert_eq!(chips[3].text, "Audio");
+        assert_eq!(chips[3].icon, Some("file-music"));
+        let line_text: String = runs.iter().map(|r| r.text.as_str()).collect();
+        assert!(line_text.contains("Before"), "{line_text}");
+        assert!(line_text.contains("after"), "{line_text}");
+        assert!(line_text.contains("end"), "{line_text}");
+        assert!(!line_text.contains('['), "{line_text}");
 
-        let r = Rect::new(0, 0, 200, 120);
-        let mut canvas = Canvas::new(200, 120);
+        let r = Rect::new(0, 0, 500, 60);
+        let mut canvas = Canvas::new(500, 60);
         canvas.clear(r, t.c.bg);
         draw(&mut canvas, &t, &lay.lines, 0, 0, r, false, None, None);
-        let card = lay.lines.iter().find(|l| l.card.is_some()).unwrap();
-        let frame = card.card.unwrap();
-        assert_eq!(canvas.get(frame.left + 1, 0), t.c.border);
-        assert_eq!(canvas.get(frame.left + frame.width - 2, 0), t.c.border);
-        assert_eq!(canvas.get(frame.left + 2, 2), t.c.surface);
+        let chip = chips[0];
+        assert_eq!(canvas.get(chip.x, 1), t.c.border);
+        assert_eq!(canvas.get(chip.x + 1, 3), t.c.surface);
+
+        let mut focus_canvas = Canvas::new(500, 60);
+        focus_canvas.clear(r, t.c.bg);
+        draw(
+            &mut focus_canvas,
+            &t,
+            &lay.lines,
+            0,
+            0,
+            r,
+            false,
+            Some(LinkTarget::Media(0)),
+            None,
+        );
+        assert_eq!(focus_canvas.get(chip.x, 1), t.c.accent);
+        assert_eq!(focus_canvas.get(chip.x + 1, 3), t.c.accent);
+
+        let long =
+            "A very long image description that has more words than fit in a narrow inline chip";
+        let doc = parse_markdown(
+            &format!("![{long}](https://example.com/a.png)"),
+            Some("https://example.com/"),
+        );
+        let lay = layout(&doc, &t, 120);
+        let cards = lay.lines.iter().filter(|l| l.card.is_some()).count();
+        assert!(cards >= 2, "long labels wrap inside a framed block");
+        let all: String = lay
+            .lines
+            .iter()
+            .map(|l| l.runs.iter().map(|r| r.text.as_str()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(all.contains("narrow inline chip"), "{all}");
     }
 
     #[test]
