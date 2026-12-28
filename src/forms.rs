@@ -30,11 +30,25 @@ pub struct Field {
     /// `(value, label)` for Choice.
     pub options: Vec<(String, String)>,
     pub checked: bool,
+    pub required: bool,
 }
 
 impl Field {
     pub fn shown(&self) -> bool {
         self.kind != Kind::Hidden
+    }
+
+    pub fn missing_required(&self) -> bool {
+        if !self.required || !self.shown() {
+            return false;
+        }
+        match self.kind {
+            Kind::Checkbox => !self.checked,
+            Kind::Choice | Kind::Text | Kind::Password | Kind::Textarea => {
+                self.value.trim().is_empty()
+            }
+            Kind::Hidden => false,
+        }
     }
 
     pub fn display(&self) -> String {
@@ -89,6 +103,10 @@ impl Form {
 
     pub fn shown_count(&self) -> usize {
         self.fields.iter().filter(|f| f.shown()).count()
+    }
+
+    pub fn missing_required(&self) -> Option<&Field> {
+        self.fields.iter().find(|f| f.missing_required())
     }
 
     /// `application/x-www-form-urlencoded` body from the current values.
@@ -231,6 +249,7 @@ pub fn extract_forms(html: &str, base: Option<&str>) -> Vec<Form> {
                                     kind: Kind::Hidden,
                                     value,
                                     options: Vec::new(),
+                                    required: node.attr("required").is_some(),
                                     checked: false,
                                 });
                             }
@@ -242,6 +261,7 @@ pub fn extract_forms(html: &str, base: Option<&str>) -> Vec<Form> {
                                 kind: Kind::Password,
                                 value,
                                 options: Vec::new(),
+                                required: node.attr("required").is_some(),
                                 checked: false,
                             });
                         }
@@ -252,6 +272,7 @@ pub fn extract_forms(html: &str, base: Option<&str>) -> Vec<Form> {
                                 kind: Kind::Checkbox,
                                 value: if value.is_empty() { "on".into() } else { value },
                                 options: Vec::new(),
+                                required: node.attr("required").is_some(),
                                 checked: node.attr("checked").is_some(),
                             });
                         }
@@ -272,6 +293,9 @@ pub fn extract_forms(html: &str, base: Option<&str>) -> Vec<Form> {
                                 .find(|f| f.kind == Kind::Choice && f.name == name)
                             {
                                 f.options.push((value.clone(), text));
+                                if node.attr("required").is_some() {
+                                    f.required = true;
+                                }
                                 if checked {
                                     f.value = value;
                                 }
@@ -283,6 +307,7 @@ pub fn extract_forms(html: &str, base: Option<&str>) -> Vec<Form> {
                                     value: value.clone(),
                                     options: vec![(value.clone(), text)],
                                     checked: false,
+                                    required: node.attr("required").is_some(),
                                 });
                             }
                         }
@@ -311,6 +336,7 @@ pub fn extract_forms(html: &str, base: Option<&str>) -> Vec<Form> {
                                 kind: Kind::Text,
                                 value,
                                 options: Vec::new(),
+                                required: node.attr("required").is_some(),
                                 checked: false,
                             });
                         }
@@ -329,6 +355,7 @@ pub fn extract_forms(html: &str, base: Option<&str>) -> Vec<Form> {
                         kind: Kind::Textarea,
                         value: node.text().to_string(),
                         options: Vec::new(),
+                        required: node.attr("required").is_some(),
                         checked: false,
                     });
                 }
@@ -368,6 +395,7 @@ pub fn extract_forms(html: &str, base: Option<&str>) -> Vec<Form> {
                         value: selected,
                         options,
                         checked: false,
+                        required: node.attr("required").is_some(),
                     });
                 }
                 "button" => {
@@ -460,7 +488,7 @@ mod tests {
     #[test]
     fn reads_inputs_selects_textareas_and_submit() {
         let html = r#"<html><body><form action="/search" method="get" name="site-search">
-            <label for="q">Search</label><input id="q" name="q" type="search" value="rust">
+            <label for="q">Search</label><input id="q" name="q" type="search" value="rust" required>
             <label>Password <input name="pw" type="password"></label>
             <input type="hidden" name="token" value="a b">
             <input type="checkbox" name="exact" value="1" checked>
@@ -480,6 +508,8 @@ mod tests {
         let fields = &f.fields;
         assert_eq!(fields[0].label, "Search");
         assert_eq!(fields[0].value, "rust");
+        assert!(fields[0].required);
+        assert!(!fields[0].missing_required());
         assert_eq!(fields[1].kind, Kind::Password);
         assert_eq!(fields[2].kind, Kind::Hidden);
         assert!(fields[3].checked);
@@ -495,6 +525,25 @@ mod tests {
             body,
             "q=rust&pw=&token=a+b&exact=1&lang=en&note=hello&sort=new"
         );
+    }
+
+    #[test]
+    fn required_fields_report_missing_values() {
+        let html = r#"<form action="https://site.test/post" method="post">
+            <input name="name" required>
+            <input type="checkbox" name="agree" required>
+            <textarea name="note" required></textarea>
+            </form>"#;
+        let forms = extract_forms(html, Some("https://site.test/"));
+        let f = &forms[0];
+        assert_eq!(f.missing_required().unwrap().name, "name");
+        let mut f = f.clone();
+        f.fields[0].value = "Alex".into();
+        assert_eq!(f.missing_required().unwrap().name, "agree");
+        f.fields[1].checked = true;
+        assert_eq!(f.missing_required().unwrap().name, "note");
+        f.fields[2].value = "Hi".into();
+        assert!(f.missing_required().is_none());
     }
 
     #[test]

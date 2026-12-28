@@ -23,6 +23,134 @@ impl ImageRef {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageInfo {
+    pub format: &'static str,
+    pub width: u32,
+    pub height: u32,
+    pub alpha: bool,
+}
+
+/// Format and original pixel dimensions from an image's bytes.
+pub fn image_info(bytes: &[u8]) -> Option<ImageInfo> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let (width, height) = png_size(bytes)?;
+        let alpha = bytes.get(25).is_some_and(|kind| matches!(kind, 4 | 6));
+        Some(ImageInfo {
+            format: "PNG",
+            width,
+            height,
+            alpha,
+        })
+    } else if bytes.starts_with(&[0xff, 0xd8]) {
+        let (width, height) = jpeg_size(bytes)?;
+        Some(ImageInfo {
+            format: "JPEG",
+            width,
+            height,
+            alpha: false,
+        })
+    } else if is_webp(bytes) {
+        let dec = image_webp::WebPDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+        let (width, height) = dec.dimensions();
+        Some(ImageInfo {
+            format: "WebP",
+            width,
+            height,
+            alpha: dec.has_alpha(),
+        })
+    } else if is_ico(bytes) {
+        let (width, height) = ico_size(bytes)?;
+        Some(ImageInfo {
+            format: "ICO",
+            width,
+            height,
+            alpha: false,
+        })
+    } else {
+        None
+    }
+}
+
+fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let mut i = 2usize;
+    while i + 4 <= bytes.len() {
+        if bytes[i] != 0xff {
+            i += 1;
+            continue;
+        }
+        let marker = bytes[i + 1];
+        if marker == 0xff {
+            i += 1;
+            continue;
+        }
+        i += 2;
+        if marker == 0xd8 || marker == 0xd9 || marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+            continue;
+        }
+        if marker == 0xda {
+            break;
+        }
+        let len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+        if len < 2 || i + len > bytes.len() {
+            break;
+        }
+        if matches!(
+            marker,
+            0xc0 | 0xc1
+                | 0xc2
+                | 0xc3
+                | 0xc5
+                | 0xc6
+                | 0xc7
+                | 0xc9
+                | 0xca
+                | 0xcb
+                | 0xcd
+                | 0xce
+                | 0xcf
+        ) {
+            if len < 7 {
+                return None;
+            }
+            let height = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]) as u32;
+            let width = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
+            return (width > 0 && height > 0).then_some((width, height));
+        }
+        i += len - 2;
+    }
+    None
+}
+
+fn ico_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if !is_ico(bytes) || bytes.len() < 6 {
+        return None;
+    }
+    let count = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+    if count == 0 || bytes.len() < 6 + count * 16 {
+        return None;
+    }
+    let mut best: Option<(u32, u32, u32)> = None;
+    for i in 0..count {
+        let e = 6 + i * 16;
+        let w = if bytes[e] == 0 {
+            256u32
+        } else {
+            bytes[e] as u32
+        };
+        let h = if bytes[e + 1] == 0 {
+            256u32
+        } else {
+            bytes[e + 1] as u32
+        };
+        let area = w * h;
+        if best.is_none_or(|(_, _, a)| area > a) {
+            best = Some((w, h, area));
+        }
+    }
+    best.map(|(w, h, _)| (w, h))
+}
+
 /// Reads the page's `<img>` elements, resolving relative URLs.
 pub fn extract_images(html: &str, base: Option<&str>) -> Vec<ImageRef> {
     let doc = Document::from(html.to_string());
@@ -694,6 +822,35 @@ mod tests {
         png_ico.extend_from_slice(png);
         let decoded = decode_image(&png_ico, 32, 32).unwrap();
         assert!(decoded.w > 0 && decoded.h > 0);
+    }
+
+    #[test]
+    fn reports_original_format_dimensions_and_alpha() {
+        let png = include_bytes!("../icon.png");
+        let info = image_info(png).unwrap();
+        assert_eq!(info.format, "PNG");
+        assert!(info.width > 0 && info.height > 0);
+
+        let mut webp = Vec::new();
+        use image_webp::{ColorType, WebPEncoder};
+        WebPEncoder::new(&mut webp)
+            .encode(
+                &[255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0],
+                2,
+                2,
+                ColorType::Rgb8,
+            )
+            .unwrap();
+        let info = image_info(&webp).unwrap();
+        assert_eq!((info.format, info.width, info.height), ("WebP", 2, 2));
+        assert!(!info.alpha);
+
+        let mut ico = vec![0u8, 0, 1, 0, 1, 0];
+        ico.extend_from_slice(&[2, 2, 0, 0, 1, 0, 32, 0]);
+        ico.extend_from_slice(&56u32.to_le_bytes());
+        ico.extend_from_slice(&22u32.to_le_bytes());
+        let info = image_info(&ico).unwrap();
+        assert_eq!((info.format, info.width, info.height), ("ICO", 2, 2));
     }
 
     #[test]

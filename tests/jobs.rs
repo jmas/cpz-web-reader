@@ -661,7 +661,7 @@ fn fetches_online_pages_and_falls_back_to_cache_only_offline() {
     d.frame();
     assert_eq!(d.title(), "Cached Page");
     assert_eq!(d.toast(), Some("Offline. Opened from cache"));
-    assert_eq!(d.status().as_deref(), Some("CACHED"));
+    assert_eq!(d.status().as_deref(), Some("OFFLINE"));
     assert_eq!(calls().len(), 4);
     // Reload offline still falls back to the cache.
     d.keys("r");
@@ -676,7 +676,7 @@ fn fetches_online_pages_and_falls_back_to_cache_only_offline() {
     d.jobs(3000);
     d.frame();
     assert_eq!(d.title(), "Cached Page");
-    assert_ne!(d.status().as_deref(), Some("CACHED"));
+    assert_ne!(d.status().as_deref(), Some("OFFLINE"));
     assert_eq!(calls().len(), 6);
     let cache_dir = h.join(".cache/cpz-web-reader/cache");
     assert!(fs::read_dir(&cache_dir).unwrap().next().is_some());
@@ -1613,6 +1613,119 @@ fn holding_tab_keeps_moving_through_links() {
     d.jobs(3000);
     d.frame();
     assert_eq!(d.title(), "Page B");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn address_words_search_duckduckgo_html() {
+    let _one = ONE.lock().unwrap();
+    let h = home("address-search");
+    let log = h.join("args.txt");
+    let curl = h.join("fake-address-search-curl");
+    let script = format!(
+        "#!/bin/sh\nout=''\nprev=''\nlast=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = '-o' ]; then out=\"$a\"; fi\n  printf '%s\\n' \"$a\" >> '{log}'\n  prev=\"$a\"\n  last=\"$a\"\ndone\ncat > \"$out\" <<'EOF'\n<!doctype html><html><head><title>DuckDuckGo Results</title></head><body><article><h1>DuckDuckGo Results</h1><p>Results from the HTML endpoint are readable.</p></article></body></html>\nEOF\nprintf '200\\ttext/html; charset=utf-8\\t%s\\n' \"$last\"\nexit 0\n",
+        log = log.display()
+    );
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.frame();
+    d.keys("enter");
+    d.keys("type cardputer zero");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "DuckDuckGo Results");
+    let args = fs::read_to_string(&log).unwrap();
+    assert!(
+        args.lines()
+            .any(|a| a == "https://html.duckduckgo.com/html/?q=cardputer+zero"),
+        "{args}"
+    );
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn cancelling_an_image_load_keeps_the_viewer_open() {
+    let _one = ONE.lock().unwrap();
+    let h = home("image-cancel");
+    let page = h.join("pic.html");
+    fs::write(
+        &page,
+        r#"<!doctype html><html><head><title>Pics</title></head><body><article>
+        <h1>Pics</h1><p>Some readable text around the slow picture.</p>
+        <img src="https://example.com/slow.png" alt="Slow picture">
+        </article></body></html>"#,
+    )
+    .unwrap();
+    let curl = h.join("fake-slow-image-curl");
+    let script = "#!/bin/sh\nout=''\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = '-o' ]; then shift; out=\"$1\"; fi\n  shift\ndone\nsleep 1\nprintf 'late' > \"$out\"\nexit 0\n";
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.open(&[page.as_path()]);
+    d.frame();
+    d.keys("tab\nenter");
+    d.frame();
+    assert_eq!(d.title(), "Slow picture");
+    d.keys("esc");
+    d.frame();
+    assert_eq!(d.title(), "Slow picture");
+    assert_eq!(d.toast(), Some("Image loading cancelled"));
+    d.jobs(1500);
+    assert_eq!(d.dialog(), None);
+    d.keys("esc");
+    d.frame();
+    assert_eq!(d.title(), "Pics");
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn required_form_fields_block_an_empty_submit() {
+    let _one = ONE.lock().unwrap();
+    let h = home("required-form");
+    let page = h.join("form.html");
+    fs::write(
+        &page,
+        r#"<!doctype html><html><head><title>Contact</title></head><body><article>
+        <h1>Contact</h1><p>Some readable text around the required form.</p>
+        <form action="https://example.com/search" method="post" name="contact">
+          <label for="q">Query</label><input id="q" name="q" required>
+          <input type="submit" value="Send">
+        </form>
+        </article></body></html>"#,
+    )
+    .unwrap();
+    let log = h.join("body.txt");
+    let curl = h.join("fake-required-curl");
+    let script = format!(
+        "#!/bin/sh\nout=''\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = '-o' ]; then shift; out=\"$1\"; fi\n  shift\ndone\ncat > '{log}'\ncat > \"$out\" <<'EOF'\n<!doctype html><html><head><title>Sent</title></head><body><article><h1>Sent</h1><p>The required form was sent with enough text for the reader.</p></article></body></html>\nEOF\nprintf '200\\ttext/html; charset=utf-8\\thttps://example.com/search\\n'\nexit 0\n",
+        log = log.display()
+    );
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.open(&[page.as_path()]);
+    d.frame();
+    d.keys("m\nenter");
+    d.frame();
+    assert_eq!(d.title(), "contact");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    // Move from the empty required field to Send and press Enter.
+    d.keys("down\nenter");
+    d.frame();
+    assert_eq!(d.toast(), Some("Required field: Query"));
+    assert!(!log.exists(), "nothing was submitted");
+    // Fill it, then submit.
+    d.keys("up\nenter");
+    d.keys("type rust");
+    d.keys("enter");
+    d.keys("down\nenter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Sent");
+    assert_eq!(fs::read_to_string(&log).unwrap(), "q=rust");
     assert!(d.lint().is_empty(), "{:?}", d.lint());
     let _ = fs::remove_dir_all(&h);
 }

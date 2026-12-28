@@ -12,7 +12,7 @@ pub enum AddressError {
 impl AddressError {
     pub fn text(&self) -> &'static str {
         match self {
-            AddressError::Empty => "Type a web address.",
+            AddressError::Empty => "Type a web address or search.",
             AddressError::Scheme => "Only http and https links open here.",
             AddressError::Spaces => "A web address has no spaces.",
             AddressError::Host => "That address has no site name.",

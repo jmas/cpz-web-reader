@@ -302,3 +302,27 @@ fn full_page_mode_keeps_visible_page_content_and_drops_hidden_text() {
     assert!(d.lint().is_empty(), "{:?}", d.lint());
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn esc_goes_back_even_when_a_link_is_focused() {
+    let h = home("esc-focused-back");
+    let page = h.join("page.html");
+    fs::write(
+        &page,
+        r#"<!doctype html><html><head><title>Test Page</title></head>
+        <body><article><h1>Test Page</h1>
+        <p><a href="https://example.com/next">Next</a></p>
+        </article></body></html>"#,
+    )
+    .unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()));
+    d.open(&[page.as_path()]);
+    d.frame();
+    d.keys("tab");
+    d.frame();
+    assert_eq!(d.title(), "Test Page");
+    d.keys("esc");
+    d.frame();
+    assert_eq!(d.title(), "Web Reader");
+    let _ = fs::remove_dir_all(&h);
+}

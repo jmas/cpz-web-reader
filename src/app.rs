@@ -4,7 +4,7 @@ use crate::cache::DiskCache;
 use crate::forms::{Form, Kind as FieldKind, Method, encode as encode_form, extract_forms};
 use crate::google_news;
 use crate::html::{html_to_markdown, readable_or_fallback, visible_page_markdown};
-use crate::images::{ImageRef, decode_image, extract_images};
+use crate::images::{ImageInfo, ImageRef, decode_image, extract_images, image_info};
 use crate::layout::{self, Layout, LinkTarget};
 use crate::markdown::{Doc, MediaKind, parse_markdown};
 use crate::url::{download_name, host, is_file_link, normalize_input};
@@ -194,6 +194,7 @@ enum PickAction {
 struct LinkEntry {
     url: String,
     title: String,
+    at: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -312,6 +313,7 @@ pub struct WebReader {
     image_link: Option<String>,
     image_unlisted: bool,
     image_error: Option<String>,
+    image_meta: String,
     image_job: Option<ImageJob>,
     image_zoom: usize,
     image_pan: (i32, i32),
@@ -390,6 +392,7 @@ impl WebReader {
             image_link: None,
             image_unlisted: false,
             image_error: None,
+            image_meta: String::new(),
             image_job: None,
             image_zoom: 0,
             image_pan: (0, 0),
@@ -427,8 +430,10 @@ impl WebReader {
         };
         text.lines()
             .filter_map(|line| {
-                let (url, title) = line.split_once('\t')?;
-                let url = url.trim();
+                let mut parts = line.splitn(3, '\t');
+                let url = parts.next()?.trim();
+                let title = parts.next()?;
+                let at = parts.next().and_then(|t| t.trim().parse::<u64>().ok());
                 if !(url.starts_with("http://") || url.starts_with("https://")) {
                     return None;
                 }
@@ -438,6 +443,7 @@ impl WebReader {
                 Some(LinkEntry {
                     url: url.to_string(),
                     title,
+                    at,
                 })
             })
             .take(500)
@@ -455,6 +461,10 @@ impl WebReader {
             out.push_str(&e.url);
             out.push('\t');
             out.push_str(&title);
+            if let Some(at) = e.at {
+                out.push('\t');
+                out.push_str(&at.to_string());
+            }
             out.push('\n');
         }
         let _ = fs::write(dir.join(file), out);
@@ -473,6 +483,7 @@ impl WebReader {
             LinkEntry {
                 url: url.to_string(),
                 title,
+                at: Some(now_secs()),
             },
         );
         self.history_log.truncate(200);
@@ -501,7 +512,14 @@ impl WebReader {
             let title = clean_title_text(&title)
                 .filter(|t| !t.is_empty())
                 .unwrap_or_else(|| host(&url));
-            self.bookmarks.insert(0, LinkEntry { url, title });
+            self.bookmarks.insert(
+                0,
+                LinkEntry {
+                    url,
+                    title,
+                    at: Some(now_secs()),
+                },
+            );
             self.bookmarks.truncate(100);
             cx.toast("Bookmark added");
         }
@@ -1135,6 +1153,7 @@ impl WebReader {
     fn show_image_loading(&mut self, title: String, idx: usize) {
         self.image = None;
         self.image_error = None;
+        self.image_meta.clear();
         self.image_zoom = 0;
         self.image_pan = (0, 0);
         self.image_drag = None;
@@ -1168,11 +1187,13 @@ impl WebReader {
                 remove_job_file(&temp);
                 self.image = None;
                 self.image_source = None;
+                self.image_meta.clear();
                 self.image_error = Some("The image is too large.".into());
                 self.offer_save_image(url, cx);
                 return;
             }
         };
+        let info = image_info(&bytes);
         let max_w = self.theme.m.width.saturating_sub(2 * self.theme.m.margin);
         let max_h = (self.theme.m.height
             - self.theme.m.bar_h
@@ -1181,7 +1202,9 @@ impl WebReader {
             .max(20);
         match decode_image(&bytes, max_w, max_h) {
             Ok(img) => {
+                let alpha = img.alpha.iter().any(|&a| a < 255);
                 self.cache.put_image(url, &bytes);
+                self.image_meta = image_meta_text(info, img.w, img.h, alpha);
                 self.image = Some(img);
                 self.image_title = title;
                 self.image_source = Some(temp);
@@ -1191,6 +1214,7 @@ impl WebReader {
                 remove_job_file(&temp);
                 self.image = None;
                 self.image_source = None;
+                self.image_meta.clear();
                 self.image_error = Some(why);
                 self.offer_save_image(url, cx);
             }
@@ -1301,12 +1325,19 @@ impl WebReader {
     }
 
     fn submit_form(&mut self, form: usize, cx: &mut Cx) {
-        let Some((method, url, body)) = self
-            .article
-            .as_ref()
-            .and_then(|a| a.forms.get(form))
-            .and_then(|f| f.request())
-        else {
+        let Some(f) = self.article.as_ref().and_then(|a| a.forms.get(form)) else {
+            return;
+        };
+        if let Some(missing) = f.missing_required() {
+            let label = if missing.label.trim().is_empty() {
+                missing.name.as_str()
+            } else {
+                missing.label.trim()
+            };
+            cx.toast_tone(Tone::Critical, &format!("Required field: {label}"));
+            return;
+        }
+        let Some((method, url, body)) = f.request() else {
             cx.toast_tone(Tone::Critical, "This form has no web address.");
             return;
         };
@@ -1545,6 +1576,20 @@ impl WebReader {
         self.picking = Some((pick, PickAction::Open));
     }
 
+    fn cancel_image_load(&mut self, cx: &mut Cx) {
+        if let Some(j) = self.image_job.take() {
+            self.orphan_jobs.push((j.id, Some(j.temp)));
+        }
+        self.image = None;
+        self.image_source = None;
+        self.image_meta.clear();
+        self.img_size = 0;
+        self.img_total = 0;
+        self.image_error = Some("Loading cancelled.".into());
+        cx.toast("Image loading cancelled");
+        self.sync_progress(cx);
+    }
+
     fn clear_image(&mut self) {
         if let Some(p) = self.image_source.take() {
             let _ = fs::remove_file(p);
@@ -1554,6 +1599,7 @@ impl WebReader {
         }
         self.image = None;
         self.image_error = None;
+        self.image_meta.clear();
         self.image_link = None;
         self.image_unlisted = false;
         self.image_zoom = 0;
@@ -1905,7 +1951,7 @@ impl WebReader {
     }
 
     fn ask_address(&mut self, cx: &mut Cx) {
-        let mut d = Dialog::text("Address", "example.com").yes("open");
+        let mut d = Dialog::text("Address", "example.com or words").yes("open");
         if !matches!(self.view, View::Start)
             && (self.article.is_some() || matches!(self.view, View::Error(_)))
         {
@@ -2731,14 +2777,42 @@ impl WebReader {
             return;
         };
         let displays: Vec<String> = form.fields.iter().map(|f| f.display()).collect();
+        let fields: Vec<(usize, &crate::forms::Field)> = form.shown_fields().collect();
+        let labels: Vec<String> = fields
+            .iter()
+            .map(|(_, f)| {
+                if f.required {
+                    format!("{} *", f.label)
+                } else {
+                    f.label.clone()
+                }
+            })
+            .collect();
+        let values: Vec<String> = fields
+            .iter()
+            .map(|(i, f)| {
+                if f.missing_required() {
+                    "Required".to_string()
+                } else {
+                    displays.get(*i).cloned().unwrap_or_default()
+                }
+            })
+            .collect();
         let mut rows: Vec<Row> = Vec::new();
-        for (i, f) in form.shown_fields() {
-            let value = displays.get(i).map(String::as_str).unwrap_or("");
+        for (j, (_, f)) in fields.iter().enumerate() {
+            let label = labels[j].as_str();
+            let value = values[j].as_str();
+            let missing = f.missing_required();
             let row = match f.kind {
-                FieldKind::Checkbox => Row::toggle(&f.label, f.checked).icon("check"),
-                FieldKind::Choice => Row::choice(&f.label, value).icon("list"),
-                FieldKind::Password => Row::link(&f.label).value(value).icon("lock"),
-                _ => Row::link(&f.label).value(value).icon("pencil"),
+                FieldKind::Checkbox => Row::toggle(label, f.checked).icon("check"),
+                FieldKind::Choice => Row::choice(label, value).icon("list"),
+                FieldKind::Password => Row::link(label).value(value).icon("lock"),
+                _ => Row::link(label).value(value).icon("pencil"),
+            };
+            let row = if missing {
+                row.icon("triangle-alert").danger()
+            } else {
+                row
             };
             rows.push(row);
         }
@@ -2758,12 +2832,16 @@ impl WebReader {
             ui.message("pin", "No bookmarks yet.");
             return;
         }
-        let hosts: Vec<String> = self.bookmarks.iter().map(|b| host(&b.url)).collect();
+        let values: Vec<String> = self
+            .bookmarks
+            .iter()
+            .map(|b| entry_value(&host(&b.url), b.at))
+            .collect();
         let rows: Vec<Row> = self
             .bookmarks
             .iter()
-            .zip(&hosts)
-            .map(|(b, h)| Row::link(&b.title).value(h).icon("pin"))
+            .zip(&values)
+            .map(|(b, v)| Row::link(&b.title).value(v).icon("pin"))
             .collect();
         ui.list(&self.bookmarks_list, &rows);
     }
@@ -2773,12 +2851,16 @@ impl WebReader {
             ui.message("clock", "No history yet.");
             return;
         }
-        let hosts: Vec<String> = self.history_log.iter().map(|e| host(&e.url)).collect();
+        let values: Vec<String> = self
+            .history_log
+            .iter()
+            .map(|e| entry_value(&host(&e.url), e.at))
+            .collect();
         let rows: Vec<Row> = self
             .history_log
             .iter()
-            .zip(&hosts)
-            .map(|(e, h)| Row::link(&e.title).value(h).icon("clock"))
+            .zip(&values)
+            .map(|(e, v)| Row::link(&e.title).value(v).icon("clock"))
             .collect();
         ui.list(&self.history_list, &rows);
     }
@@ -2821,7 +2903,14 @@ impl WebReader {
                 &[],
             );
         } else {
-            ui.progress("Opening the image", self.image_percent(), self.phase);
+            let label = if self.img_size > 0 {
+                format!("Opening image · {}", format_size(self.img_size))
+            } else if self.img_total > 0 {
+                format!("Opening image · {}", format_size(self.img_total))
+            } else {
+                "Opening the image".to_string()
+            };
+            ui.progress(&label, self.image_percent(), self.phase);
             ui.keys(&[KeyHint::new("Esc", "cancel")]);
         }
     }
@@ -2977,6 +3066,8 @@ impl Page for WebReader {
             View::Image => {
                 if !self.zoom_text.is_empty() {
                     Some(self.zoom_text.as_str())
+                } else if !self.image_meta.is_empty() {
+                    Some(self.image_meta.as_str())
                 } else {
                     self.article
                         .as_ref()
@@ -3006,7 +3097,7 @@ impl Page for WebReader {
         } else if matches!(self.view, View::Article)
             && self.article.as_ref().is_some_and(|a| a.cached)
         {
-            Some(("CACHED", Tone::Info))
+            Some(("OFFLINE", Tone::Warning))
         } else {
             None
         }
@@ -3594,12 +3685,12 @@ impl Page for WebReader {
             },
             ASK_ADDRESS => {
                 if let Answer::Yes(text) = answer {
-                    match normalize_input(&text) {
+                    match typed_destination(&text) {
                         Ok(url) => {
                             self.begin_navigate(url, true, false, cx);
                         }
                         Err(e) => {
-                            let d = Dialog::text("Address", "example.com")
+                            let d = Dialog::text("Address", "example.com or words")
                                 .value(text.trim())
                                 .error(e.text())
                                 .yes("open");
@@ -3813,7 +3904,8 @@ impl Page for WebReader {
                 false
             }
             View::Article => {
-                if self.article_focus_link.take().is_none() && !self.go_back() {
+                self.article_focus_link = None;
+                if !self.go_back() {
                     self.show_start();
                 }
                 false
@@ -3829,8 +3921,7 @@ impl Page for WebReader {
             | View::Downloads
             | View::Error(_) => {
                 if matches!(self.view, View::Image) && self.image_job.is_some() {
-                    self.go_back();
-                    cx.toast("Image loading cancelled");
+                    self.cancel_image_load(cx);
                 } else {
                     self.go_back();
                 }
@@ -4084,6 +4175,62 @@ impl Page for WebReader {
     }
 }
 
+/// What the Address dialog opens: a web address or a DuckDuckGo HTML search
+/// when the user typed ordinary words.
+fn typed_destination(input: &str) -> Result<String, crate::url::AddressError> {
+    let text = input.trim();
+    if text.is_empty() {
+        return Err(crate::url::AddressError::Empty);
+    }
+    if looks_like_address(text) {
+        return normalize_input(text);
+    }
+    let query = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if query.is_empty() {
+        return Err(crate::url::AddressError::Empty);
+    }
+    Ok(format!("{DDG_HTML}?q={}", encode_form(&query)))
+}
+
+fn looks_like_address(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return true;
+    }
+    if lower.contains("://") {
+        return true;
+    }
+    if text.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let hostport = text.split(['/', '?', '#']).next().unwrap_or(text);
+    if hostport.is_empty() || hostport.starts_with('.') || hostport.ends_with('.') {
+        return false;
+    }
+    let hostport = hostport
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(hostport);
+    if hostport.starts_with('[') {
+        return true;
+    }
+    let host = hostport.split(':').next().unwrap_or(hostport);
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let Some((head, tld)) = host.rsplit_once('.') else {
+        return false;
+    };
+    if head.is_empty() || tld.is_empty() {
+        return false;
+    }
+    if tld.chars().all(|c| c.is_ascii_digit()) {
+        let parts: Vec<&str> = host.split('.').collect();
+        return parts.len() == 4 && parts.iter().all(|p| p.parse::<u8>().is_ok());
+    }
+    tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic())
+}
+
 /// A web address on the clipboard: the whole text, or the first URL-looking
 /// token in a sentence. Plain words are not turned into hosts.
 fn clipboard_url(text: &str) -> Option<String> {
@@ -4145,6 +4292,35 @@ fn candidate_url(raw: &str) -> Option<String> {
         return None;
     }
     normalize_input(trimmed).ok()
+}
+
+fn image_meta_text(info: Option<ImageInfo>, w: i32, h: i32, alpha: bool) -> String {
+    let (format, width, height) = match info {
+        Some(info) => (info.format, info.width, info.height),
+        None => ("Image", w.max(0) as u32, h.max(0) as u32),
+    };
+    if alpha {
+        format!("{format} {width}x{height} alpha")
+    } else {
+        format!("{format} {width}x{height}")
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn entry_value(host: &str, at: Option<u64>) -> String {
+    match at {
+        Some(at) => {
+            let local = gh0st_app::rt::local_at(at as i64);
+            format!("{host} {:02}.{:02}", local.day, local.month + 1)
+        }
+        None => host.to_string(),
+    }
 }
 
 fn add_content_images(images: &mut Vec<ImageRef>, doc: &Doc) {
@@ -4581,6 +4757,32 @@ mod tests {
         assert!(!network_error(Some(0)));
         assert!(!network_error(Some(60)));
         assert!(!network_error(None));
+    }
+
+    #[test]
+    fn address_accepts_urls_and_searches_words() {
+        assert_eq!(
+            typed_destination("example.com/a").unwrap(),
+            "https://example.com/a"
+        );
+        assert_eq!(
+            typed_destination("192.168.1.10").unwrap(),
+            "https://192.168.1.10"
+        );
+        assert_eq!(
+            typed_destination("cardputer zero").unwrap(),
+            "https://html.duckduckgo.com/html/?q=cardputer+zero"
+        );
+        assert_eq!(
+            typed_destination("rust").unwrap(),
+            "https://html.duckduckgo.com/html/?q=rust"
+        );
+        assert_eq!(
+            typed_destination("https://example.com").unwrap(),
+            "https://example.com"
+        );
+        assert!(typed_destination("ftp://example.com").is_err());
+        assert!(typed_destination("   ").is_err());
     }
 
     #[test]

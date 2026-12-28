@@ -13,9 +13,10 @@ you fill and submit simple HTML forms.
 
 ## What it does
 
-- Enter an address. It adds `https://` when the scheme is missing and only
-  fetches `http` and `https`. Address starts empty on the start screen;
-  past URLs are in History.
+- Enter an address or search words. A URL gets `https://` when the scheme is
+  missing and only `http` and `https` open; ordinary words run a DuckDuckGo
+  HTML search. Address starts empty on the start screen; past URLs are in
+  History.
 - Page content defaults to `Full page`: every visible part of the page is
   rendered, including its header, navigation, sidebars and footer, while
   hidden elements, scripts, styles and controls stay out. The `Page content`
@@ -40,7 +41,7 @@ you fill and submit simple HTML forms.
 - Links in the article can be clicked, or focused with Tab and opened with
   Enter; Shift+Tab moves the focus backwards. Holding either key repeats
   through the links. The focused link is drawn inverted so the current link
-  is clear. Esc clears the focus. Listing cards keep their links: images open
+  is clear. Esc goes straight back even while a link is focused. Listing cards keep their links: images open
   in the viewer with the Link button pointing at their wrapping link, and
   titles dropped by Readability are restored as links. Tab starts at the first item on the current
   screen, or after the current scroll when none are visible, and does the
@@ -60,13 +61,16 @@ you fill and submit simple HTML forms.
   duplicate name is saved with a numbered suffix and the toast explains it.
 - Forms lists every HTML form and is on the article's main bar on key 4.
   Text, password and textarea fields open a dialog; checkboxes toggle;
-  selects and radio groups open a picker; hidden fields are kept; the last
-  row submits the form (GET in the query, POST as
-  `application/x-www-form-urlencoded` through curl's stdin). File uploads
-  and JavaScript submissions are not supported.
+  selects and radio groups open a picker; hidden fields are kept; required
+  fields have a `*` and show `Required` in warning colour until filled, and
+  an empty required field blocks submit with a toast. The last row submits
+  the form (GET in the query, POST as `application/x-www-form-urlencoded`
+  through curl's stdin). File uploads and JavaScript submissions are not
+  supported.
 - Bookmarks (`k` adds or removes the current page, `j` opens the list) and
   browser History (`h`) are kept in `~/.local/share/cpz-web-reader/`. The
-  newest 200 pages stay in history, one per URL. Enter opens a row; in
+  newest 200 pages stay in history, one per URL. Rows show the host and the
+  date. Enter opens a row; in
   Bookmarks `k`, Delete (`Fn+Bksp`) or Remove on key 4 removes the selected
   one. In History, Delete (`Fn+Bksp`)
   removes the selected row and Clear on key 4 clears the whole list after
@@ -96,14 +100,17 @@ you fill and submit simple HTML forms.
   animated WebP shows its first frame. ICO files may hold PNG or BMP
   entries. WebP images up to 16 million pixels are accepted.
   Images in the rendered text load even when the page uses lazy `data-src`
-  attributes or puts small images outside the usual image list. When an
-  image can't be shown, the viewer explains why and asks whether to save
-  the file to Downloads.
+  attributes or puts small images outside the usual image list. The viewer
+  shows the format, original dimensions and `alpha` when the image is
+  transparent. While loading it shows the size or percentage, and Esc
+  cancels the load while staying in the viewer. When an image can't be
+  shown, the viewer explains why and asks whether to save the file to
+  Downloads.
 - Fetched pages and decoded images are kept in a fixed 32 MiB disk cache at
   `~/.cache/cpz-web-reader/cache`. Least recently used entries are evicted
   first. Pages always try the web first while the network works; a cached
   page opens only when the network request fails offline, with a toast and
-  the `CACHED` marker. HTTP errors never show stale cache. Reload fetches
+  the `OFFLINE` marker. HTTP errors never show stale cache. Reload fetches
   fresh and refreshes the entry. `Clear cache` (`Ctrl+Shift+c`) shows the
   size and asks first.
 - Lists show counts in the top bar (`Links (12)`, `Images (5)`) and keep the
@@ -113,7 +120,7 @@ you fill and submit simple HTML forms.
 
 | Key | Does |
 |---|---|
-| Enter | Open Address on start/error; open the focused article link, or a link, form, field or file |
+| Enter | Open Address or search on start/error; open the focused article link, or a link, form, field or file |
 | Left, Right (z, c) | Back and Forward through pages |
 | Up, Down | Scroll the article; move in lists |
 | Fn+L, Fn+M | A screen up or down |
@@ -121,7 +128,7 @@ you fill and submit simple HTML forms.
 | Tab, Shift+Tab, Enter | Focus the next or previous article link or media object, then open it |
 | Ctrl+F, n, p, Ctrl+Shift+F | Find in page, next match, previous match, clear find |
 | Ctrl+O, Ctrl+Shift+C | Open Downloads folder in Files; clear cache |
-| Esc | Cancel a load, clear link focus, back to the article or previous page, or the start screen |
+| Esc | Cancel a load, go back to the previous page or article, or the start screen |
 | r | Reload, Retry after an error, or reload Downloads |
 | Delete (Fn+Bksp) | Remove the selected bookmark or history entry, or delete a download |
 | 4 | Forms on an article; Remove in Bookmarks; Clear in History; Cancel or Delete in Downloads |
