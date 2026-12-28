@@ -13,7 +13,7 @@ use gh0st_app::codes;
 use gh0st_app::gfx::theme::Theme;
 use gh0st_app::gfx::{Image, Rect};
 use gh0st_app::prelude::*;
-use gh0st_app::{Pick, PickSpec};
+use gh0st_app::{KeyState, Nav, Pick, PickSpec, RawKey};
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io::Read;
@@ -3414,11 +3414,13 @@ impl Page for WebReader {
             c.add(
                 Command::action(CMD_PREV_LINK, "Previous link")
                     .keys("Shift+Tab")
+                    .repeats()
                     .enabled(self.article_links() > 0),
             );
             c.add(
                 Command::action(CMD_NEXT_LINK, "Next link")
                     .keys("tab")
+                    .repeats()
                     .enabled(self.article_links() > 0),
             );
             c.add(
@@ -3657,6 +3659,45 @@ impl Page for WebReader {
             }
             _ => {}
         }
+    }
+
+    fn raw_keys(&self) -> bool {
+        matches!(self.view, View::Article)
+    }
+
+    fn raw(&mut self, key: &RawKey, cx: &mut Cx) {
+        if key.state != KeyState::Press {
+            return;
+        }
+        let mapped = if let Some(nav) = key.nav(true) {
+            match nav {
+                Nav::Up => Key::Up,
+                Nav::Down => Key::Down,
+                Nav::Left => Key::Left,
+                Nav::Right => Key::Right,
+            }
+        } else if key.ctrl {
+            match key.text.map(|c| c.to_ascii_lowercase()) {
+                Some(c) => Key::Ctrl(c),
+                None => return,
+            }
+        } else if key.alt {
+            match key.text.map(|c| c.to_ascii_lowercase()) {
+                Some(c) => Key::Alt(c),
+                None => return,
+            }
+        } else if let Some(ch) = key.ch {
+            Key::Char(ch)
+        } else {
+            match key.code {
+                codes::ENTER => Key::Enter,
+                codes::TAB => Key::Tab,
+                codes::BACKSPACE => Key::Backspace,
+                codes::DELETE => Key::Delete,
+                code => Key::Other(code),
+            }
+        };
+        self.key(mapped, cx);
     }
 
     fn key(&mut self, key: Key, cx: &mut Cx) {

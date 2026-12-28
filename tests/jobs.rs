@@ -1578,3 +1578,41 @@ fn shift_tab_moves_focus_backwards_through_links() {
     assert!(d.lint().is_empty(), "{:?}", d.lint());
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn holding_tab_keeps_moving_through_links() {
+    let _one = ONE.lock().unwrap();
+    let h = home("tab-hold");
+    let page = h.join("links.md");
+    fs::write(
+        &page,
+        "# Links\n\n[A](https://example.com/a) [B](https://example.com/b) [C](https://example.com/c)\n",
+    )
+    .unwrap();
+    let curl = h.join("fake-tab-hold-curl");
+    let script = "#!/bin/sh\nout=''\nlast=''\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = '-o' ]; then shift; out=\"$1\"; fi\n  last=\"$1\"\n  shift\ndone\ncase \"$last\" in\n  */a) title='Page A';;\n  */b) title='Page B';;\n  *) title='Page C';;\nesac\ncat > \"$out\" <<EOF\n<!doctype html><html><head><title>$title</title></head><body><article><h1>$title</h1><p>Enough readable text for the article extractor to keep this page in the test.</p></article></body></html>\nEOF\nprintf '200\\ttext/html; charset=utf-8\\t%s\\n' \"$last\"\nexit 0\n";
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.open(&[page.as_path()]);
+    d.frame();
+    // First press focuses A; the held repeat moves on to B instead of staying there.
+    d.keys("down tab").wait(520).keys("up tab");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Page B");
+    // Holding Shift+Tab repeats backwards too.
+    d.keys("z");
+    d.frame();
+    assert_eq!(d.title(), "Links");
+    d.keys("down shift\ndown tab")
+        .wait(520)
+        .keys("up tab\nup shift");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Page B");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    let _ = fs::remove_dir_all(&h);
+}

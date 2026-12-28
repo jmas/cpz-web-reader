@@ -38,8 +38,9 @@ you fill and submit simple HTML forms.
   Start. Clearing history clears the session Back and Forward stack too.
   Esc cancels a page load, and an error screen retries with `r`.
 - Links in the article can be clicked, or focused with Tab and opened with
-  Enter; Shift+Tab moves the focus backwards. The focused link is drawn
-  inverted so the current link is clear. Esc clears the focus. Listing cards keep their links: images open
+  Enter; Shift+Tab moves the focus backwards. Holding either key repeats
+  through the links. The focused link is drawn inverted so the current link
+  is clear. Esc clears the focus. Listing cards keep their links: images open
   in the viewer with the Link button pointing at their wrapping link, and
   titles dropped by Readability are restored as links. Tab starts at the first item on the current
   screen, or after the current scroll when none are visible, and does the
