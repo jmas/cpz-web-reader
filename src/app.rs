@@ -7,7 +7,7 @@ use crate::html::{html_to_markdown, readable_or_fallback, visible_page_markdown}
 use crate::images::{ImageInfo, ImageRef, decode_image, extract_images, image_info};
 use crate::layout::{self, Layout, LinkTarget};
 use crate::markdown::{Doc, MediaKind, parse_markdown};
-use crate::url::{download_name, host, is_file_link, normalize_input};
+use crate::url::{disposition_filename, download_name, host, is_file_link, normalize_input};
 use crate::videos::{VideoRef, extract_audios, extract_videos};
 use gh0st_app::codes;
 use gh0st_app::gfx::theme::Theme;
@@ -240,6 +240,13 @@ struct PageMeta {
     reload: bool,
     cache_key: Option<String>,
     cached: bool,
+}
+
+#[derive(Default)]
+struct ResponseHeaders {
+    ctype: String,
+    filename: Option<String>,
+    attachment: bool,
 }
 
 struct DownloadJob {
@@ -2362,6 +2369,8 @@ impl WebReader {
         args.push(headers_s);
         args.push("-o".into());
         args.push(temp_s);
+        args.push("-w".into());
+        args.push("%{http_code}\t%{content_type}\t%{url_effective}\n".into());
         args.push("--".into());
         args.push(url.clone());
         let argv: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -2562,8 +2571,10 @@ impl WebReader {
     }
 
     fn finish_nav(&mut self, j: NavJob, code: Option<i32>, cx: &mut Cx) {
-        let cloudflare = cloudflare_challenge(&j.temp, &header_path(&j.temp));
-        let _ = fs::remove_file(header_path(&j.temp));
+        let header_file = header_path(&j.temp);
+        let cloudflare = cloudflare_challenge(&j.temp, &header_file);
+        let headers = response_headers(&header_file);
+        let _ = fs::remove_file(&header_file);
         self.nav_size = 0;
         self.nav_total = 0;
         let meta = j.lines.iter().rev().find_map(|l| {
@@ -2617,7 +2628,82 @@ impl WebReader {
             return;
         }
         let (status, ctype, final_url) = meta.unwrap_or((200, String::new(), j.url.clone()));
+        let ctype = if ctype.is_empty() {
+            headers.ctype.clone()
+        } else {
+            ctype
+        };
         let _ = status;
+        if j.mode == NavMode::GoogleNewsResolve {
+            let bytes = match read_capped(&j.temp, MAX_PAGE_BYTES) {
+                Ok(b) => b,
+                Err(why) => {
+                    let _ = fs::remove_file(&j.temp);
+                    if self.article.is_some() {
+                        self.restore_article();
+                        cx.toast_tone(Tone::Critical, &why);
+                    } else {
+                        self.view = View::Error(why);
+                    }
+                    return;
+                }
+            };
+            let _ = fs::remove_file(&j.temp);
+            let body = String::from_utf8_lossy(&bytes);
+            if let Some(url) = google_news::decode_response(&body) {
+                self.begin_navigate(url, j.push_old, j.reload, cx);
+            } else if self.article.is_some() {
+                self.restore_article();
+                cx.toast_tone(Tone::Critical, "Couldn't resolve the Google News link.");
+            } else {
+                self.view = View::Error("Couldn't resolve the Google News link.".into());
+            }
+            return;
+        }
+        let textual = ctype.is_empty()
+            || ctype.contains("html")
+            || ctype.starts_with("text/")
+            || ctype.contains("xml")
+            || ctype.contains("json")
+            || ctype.contains("markdown");
+        if headers.attachment || !textual {
+            let html_like = !headers.attachment && looks_like_html(&read_head(&j.temp, 1024));
+            if !html_like {
+                // A link that looked like a page answered with a file: save it
+                // under the name and type the response headers give it.
+                let name = download_filename(headers.filename.as_deref(), &final_url, &ctype);
+                match self.save_temp_as(&j.temp, &name) {
+                    Ok(path) => {
+                        let saved = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| name.clone());
+                        self.reload_downloads();
+                        self.view = View::Downloads;
+                        if saved != name {
+                            cx.toast_tone(
+                                Tone::Ok,
+                                &format!(
+                                    "Saved as {saved}. A file with that name already existed."
+                                ),
+                            );
+                        } else {
+                            cx.toast_tone(Tone::Ok, &format!("Saved {saved} to Downloads"));
+                        }
+                    }
+                    Err(why) => {
+                        let _ = fs::remove_file(&j.temp);
+                        if self.article.is_some() {
+                            self.restore_article();
+                            cx.toast_tone(Tone::Critical, &why);
+                        } else {
+                            self.view = View::Error(why);
+                        }
+                    }
+                }
+                return;
+            }
+        }
         let bytes = match read_capped(&j.temp, MAX_PAGE_BYTES) {
             Ok(b) => b,
             Err(why) => {
@@ -2631,19 +2717,6 @@ impl WebReader {
                 return;
             }
         };
-        if j.mode == NavMode::GoogleNewsResolve {
-            let _ = fs::remove_file(&j.temp);
-            let body = String::from_utf8_lossy(&bytes);
-            if let Some(url) = google_news::decode_response(&body) {
-                self.begin_navigate(url, j.push_old, j.reload, cx);
-            } else if self.article.is_some() {
-                self.restore_article();
-                cx.toast_tone(Tone::Critical, "Couldn't resolve the Google News link.");
-            } else {
-                self.view = View::Error("Couldn't resolve the Google News link.".into());
-            }
-            return;
-        }
         if host(&final_url) == "news.google.com"
             && let Ok(text) = std::str::from_utf8(&bytes)
             && let Some(meta) = google_news::article_meta(text)
@@ -2651,45 +2724,6 @@ impl WebReader {
             let _ = fs::remove_file(&j.temp);
             self.address = j.url.clone();
             self.start_google_news_resolve(&final_url, meta, j.push_old, j.reload, cx);
-            return;
-        }
-        let textual = ctype.is_empty()
-            || ctype.contains("html")
-            || ctype.starts_with("text/")
-            || ctype.contains("xml")
-            || ctype.contains("json")
-            || ctype.contains("markdown");
-        let html_like = looks_like_html(&bytes);
-        if !textual && !html_like {
-            // A link that looked like a page answered with a file: save it.
-            let name = download_name(&final_url);
-            match self.save_temp_as(&j.temp, &name) {
-                Ok(path) => {
-                    let saved = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| name.clone());
-                    self.reload_downloads();
-                    self.view = View::Downloads;
-                    if saved != name {
-                        cx.toast_tone(
-                            Tone::Ok,
-                            &format!("Saved as {saved}. A file with that name already existed."),
-                        );
-                    } else {
-                        cx.toast_tone(Tone::Ok, &format!("Saved {saved} to Downloads"));
-                    }
-                }
-                Err(why) => {
-                    let _ = fs::remove_file(&j.temp);
-                    if self.article.is_some() {
-                        self.restore_article();
-                        cx.toast_tone(Tone::Critical, &why);
-                    } else {
-                        self.view = View::Error(why);
-                    }
-                }
-            }
             return;
         }
         let _ = fs::remove_file(&j.temp);
@@ -2858,18 +2892,39 @@ impl WebReader {
     }
 
     fn finish_download(&mut self, j: DownloadJob, code: Option<i32>, cx: &mut Cx) {
-        let _ = fs::remove_file(header_path(&j.temp));
+        let header_file = header_path(&j.temp);
+        let headers = response_headers(&header_file);
+        let _ = fs::remove_file(&header_file);
         self.dl_size = 0;
         self.dl_total = 0;
         if code == Some(0) && j.temp.is_file() {
-            match self.save_temp_as(&j.temp, &j.name) {
+            let meta = j.lines.iter().rev().find_map(|l| {
+                let mut p = l.splitn(3, '\t');
+                let status = p.next()?.trim().parse::<u32>().ok()?;
+                let ctype = p.next()?.trim().to_ascii_lowercase();
+                let url = p.next()?.trim().to_string();
+                Some((status, ctype, url))
+            });
+            let (ctype, final_url) = match meta {
+                Some((_, ctype, url)) => {
+                    let ctype = if ctype.is_empty() {
+                        headers.ctype.clone()
+                    } else {
+                        ctype
+                    };
+                    (ctype, url)
+                }
+                None => (headers.ctype.clone(), j.url.clone()),
+            };
+            let name = download_filename(headers.filename.as_deref(), &final_url, &ctype);
+            match self.save_temp_as(&j.temp, &name) {
                 Ok(path) => {
                     let saved = path
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| j.name.clone());
+                        .unwrap_or_else(|| name.clone());
                     self.reload_downloads();
-                    if saved != j.name {
+                    if saved != name {
                         cx.toast_tone(
                             Tone::Ok,
                             &format!("Saved as {saved}. A file with that name already existed."),
@@ -2894,7 +2949,6 @@ impl WebReader {
             }
             cx.toast_tone(Tone::Critical, &why);
         }
-        let _ = &j.url;
     }
 
     fn draw_article(&self, ui: &mut Ui) {
@@ -4916,6 +4970,125 @@ fn content_length(headers: &Path) -> u64 {
     total
 }
 
+fn response_headers(headers: &Path) -> ResponseHeaders {
+    let Ok(text) = fs::read_to_string(headers) else {
+        return ResponseHeaders::default();
+    };
+    let mut out = ResponseHeaders::default();
+    for line in text.lines() {
+        let t = line.trim_end_matches('\r');
+        if t.starts_with("HTTP/") {
+            out = ResponseHeaders::default();
+            continue;
+        }
+        let Some((key, value)) = t.split_once(':') else {
+            continue;
+        };
+        let key = key.trim().to_ascii_lowercase();
+        let value = value.trim();
+        match key.as_str() {
+            "content-type" => out.ctype = value.to_ascii_lowercase(),
+            "content-disposition" => {
+                if let Some(name) = disposition_filename(value) {
+                    out.filename = Some(name);
+                }
+                if value
+                    .split(';')
+                    .next()
+                    .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("attachment"))
+                {
+                    out.attachment = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn read_head(path: &Path, max: usize) -> Vec<u8> {
+    let Ok(mut f) = fs::File::open(path) else {
+        return Vec::new();
+    };
+    let mut buf = vec![0u8; max];
+    match f.read(&mut buf) {
+        Ok(n) => {
+            buf.truncate(n);
+            buf
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
+fn mime_extension(ctype: &str) -> Option<&'static str> {
+    let base = ctype.split(';').next()?.trim();
+    match base {
+        "application/x-bittorrent" | "application/bittorrent" => Some("torrent"),
+        "application/pdf" => Some("pdf"),
+        "application/zip" => Some("zip"),
+        "application/gzip" | "application/x-gzip" => Some("gz"),
+        "application/x-tar" => Some("tar"),
+        "application/x-7z-compressed" => Some("7z"),
+        "application/vnd.rar" | "application/x-rar-compressed" => Some("rar"),
+        "image/png" => Some("png"),
+        "image/jpeg" => Some("jpg"),
+        "image/webp" => Some("webp"),
+        "image/gif" => Some("gif"),
+        "image/svg+xml" => Some("svg"),
+        "audio/mpeg" => Some("mp3"),
+        "audio/flac" => Some("flac"),
+        "audio/ogg" => Some("ogg"),
+        "video/mp4" => Some("mp4"),
+        "video/webm" => Some("webm"),
+        _ => None,
+    }
+}
+
+fn is_page_extension(ext: &str) -> bool {
+    matches!(
+        ext,
+        "html"
+            | "htm"
+            | "xhtml"
+            | "shtml"
+            | "php"
+            | "asp"
+            | "aspx"
+            | "jsp"
+            | "cfm"
+            | "cgi"
+            | "do"
+            | "action"
+    )
+}
+
+fn with_mime_extension(name: String, ctype: &str) -> String {
+    let Some(ext) = mime_extension(ctype) else {
+        return name;
+    };
+    let lower = name.to_ascii_lowercase();
+    if let Some(i) = lower.rfind('.') {
+        let existing = &lower[i + 1..];
+        if !existing.is_empty() {
+            if existing == ext {
+                return name;
+            }
+            if is_page_extension(existing) {
+                return format!("{}.{ext}", &name[..i]);
+            }
+            return name;
+        }
+    }
+    format!("{name}.{ext}")
+}
+
+fn download_filename(disposition_name: Option<&str>, final_url: &str, ctype: &str) -> String {
+    let base = disposition_name
+        .map(str::to_string)
+        .unwrap_or_else(|| download_name(final_url));
+    with_mime_extension(base, ctype)
+}
+
 fn percent_of(size: u64, total: u64) -> Option<u8> {
     size.min(total)
         .saturating_mul(100)
@@ -4956,6 +5129,40 @@ fn icon_for(name: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn response_headers_name_torrent_downloads() {
+        let dir = std::env::temp_dir().join(format!("cpz-web-reader-disp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("d.hdr");
+        fs::write(
+            &file,
+            "HTTP/2 302 \r\ncontent-type: text/html\r\n\r\nHTTP/2 200 \r\ncontent-type: application/x-bittorrent\r\ncontent-disposition: attachment; filename=\"Film 2160p.torrent\"\r\n\r\n",
+        )
+        .unwrap();
+        let headers = response_headers(&file);
+        assert!(headers.attachment);
+        assert_eq!(headers.ctype, "application/x-bittorrent");
+        assert_eq!(headers.filename.as_deref(), Some("Film 2160p.torrent"));
+        assert_eq!(
+            download_filename(
+                headers.filename.as_deref(),
+                "https://toloka.to/download.php?id=1",
+                &headers.ctype
+            ),
+            "Film 2160p.torrent"
+        );
+        assert_eq!(
+            download_filename(
+                None,
+                "https://toloka.to/download.php?id=1",
+                "application/x-bittorrent"
+            ),
+            "download.torrent"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn formats_sizes_and_icons() {

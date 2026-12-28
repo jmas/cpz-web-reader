@@ -1858,3 +1858,84 @@ fn ico_images_preload_and_render_inline_in_content() {
     assert_eq!(d.title(), "Site icon");
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn a_torrent_response_uses_the_disposition_name_and_type() {
+    let _one = ONE.lock().unwrap();
+    let h = home("torrent");
+    let curl = h.join("fake-torrent-curl");
+    let script = r#"#!/bin/sh
+out=''
+hdr=''
+prev=''
+for a in "$@"; do
+  if [ "$prev" = '-o' ]; then out="$a"; fi
+  if [ "$prev" = '-D' ]; then hdr="$a"; fi
+  prev="$a"
+done
+if [ -n "$hdr" ]; then
+  printf 'HTTP/2 200 \r\ncontent-type: application/x-bittorrent\r\ncontent-disposition: attachment; filename="Harry Potter 2160p H265 SDR.torrent"\r\ncontent-length: 17\r\n\r\n' > "$hdr"
+fi
+if [ -n "$out" ]; then printf 'd8:announce:test' > "$out"; fi
+printf '200\tapplication/x-bittorrent\thttps://toloka.to/download.php?id=717825\n'
+exit 0
+"#;
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.frame();
+    d.keys("enter");
+    d.keys("type toloka.to/download.php?id=717825");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Downloads");
+    let saved = h.join("Downloads/Harry Potter 2160p H265 SDR.torrent");
+    assert!(
+        saved.is_file(),
+        "saved with the Content-Disposition name: {:?}",
+        fs::read_dir(h.join("Downloads"))
+            .map(|rd| rd.flatten().map(|e| e.file_name()).collect::<Vec<_>>())
+    );
+    assert_eq!(fs::read(&saved).unwrap(), b"d8:announce:test");
+    assert!(!h.join("Downloads/download.php").exists());
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn an_attachment_named_download_uses_headers_and_mime_extension() {
+    let _one = ONE.lock().unwrap();
+    let h = home("torrent-no-disposition");
+    let curl = h.join("fake-torrent-curl2");
+    let script = r#"#!/bin/sh
+out=''
+hdr=''
+prev=''
+for a in "$@"; do
+  if [ "$prev" = '-o' ]; then out="$a"; fi
+  if [ "$prev" = '-D' ]; then hdr="$a"; fi
+  prev="$a"
+done
+if [ -n "$hdr" ]; then
+  printf 'HTTP/2 200 \r\ncontent-type: application/x-bittorrent\r\ncontent-disposition: attachment\r\ncontent-length: 17\r\n\r\n' > "$hdr"
+fi
+if [ -n "$out" ]; then printf 'd8:announce:test' > "$out"; fi
+printf '200\tapplication/x-bittorrent\thttps://example.com/download.php?id=717825\n'
+exit 0
+"#;
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.frame();
+    d.keys("enter");
+    d.keys("type example.com/download.php?id=717825");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Downloads");
+    let saved = h.join("Downloads/download.torrent");
+    assert!(saved.is_file(), "the MIME type gives the extension");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    let _ = fs::remove_dir_all(&h);
+}

@@ -225,23 +225,17 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// A safe file name for a download from `url`.
-pub fn download_name(url: &str) -> String {
-    let path = strip_fragment(url);
-    let seg = path.rsplit('/').next().unwrap_or("");
-    let mut name = percent_decode(seg);
-    if name.trim().is_empty() || name == "." || name == ".." {
-        return "download".into();
-    }
+/// A safe file name, or empty when nothing usable is left.
+fn sanitize_file_name(name: &str) -> String {
     let mut clean = String::new();
     for ch in name.chars() {
         let bad =
             ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|');
         clean.push(if bad { '_' } else { ch });
     }
-    name = clean.trim().trim_matches('.').trim().to_string();
+    let mut name = clean.trim().trim_matches('.').trim().to_string();
     if name.is_empty() || name == "." || name == ".." {
-        return "download".into();
+        return String::new();
     }
     // Keep the extension when shortening a long name.
     let ext = name
@@ -259,6 +253,99 @@ pub fn download_name(url: &str) -> String {
         }
     }
     name
+}
+
+/// A safe file name for a download from `url`.
+pub fn download_name(url: &str) -> String {
+    let path = strip_fragment(url);
+    let seg = path.rsplit('/').next().unwrap_or("");
+    let name = sanitize_file_name(&percent_decode(seg));
+    if name.is_empty() {
+        "download".into()
+    } else {
+        name
+    }
+}
+
+/// The `filename` or `filename*` parameter from a Content-Disposition header.
+pub fn disposition_filename(value: &str) -> Option<String> {
+    let mut plain = None;
+    let mut extended = None;
+    let mut start = None;
+    let mut quoted = false;
+    let mut escaped = false;
+    for (i, ch) in value.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            ';' if !quoted => {
+                if let Some(s) = start {
+                    disposition_param(&value[s..i], &mut plain, &mut extended);
+                }
+                start = Some(i + 1);
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        disposition_param(&value[s..], &mut plain, &mut extended);
+    }
+    extended
+        .or(plain)
+        .map(|name| sanitize_file_name(&name))
+        .filter(|name| !name.is_empty())
+}
+
+fn disposition_param(param: &str, plain: &mut Option<String>, extended: &mut Option<String>) {
+    let Some((key, value)) = param.split_once('=') else {
+        return;
+    };
+    let key = key.trim().to_ascii_lowercase();
+    let value = value.trim();
+    if key == "filename*" {
+        let mut parts = value.splitn(3, '\'');
+        let charset = parts.next().unwrap_or("").trim();
+        let _lang = parts.next();
+        if let Some(encoded) = parts.next()
+            && (charset.eq_ignore_ascii_case("utf-8") || charset.eq_ignore_ascii_case("iso-8859-1"))
+        {
+            let decoded = percent_decode(encoded);
+            *extended = Some(
+                decoded
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or(decoded.as_str())
+                    .to_string(),
+            );
+        }
+    } else if key == "filename" {
+        let raw = if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
+            let mut out = String::new();
+            let mut chars = value[1..value.len() - 1].chars();
+            while let Some(ch) = chars.next() {
+                if ch == '\\' {
+                    if let Some(next) = chars.next() {
+                        out.push(next);
+                    }
+                } else {
+                    out.push(ch);
+                }
+            }
+            out
+        } else {
+            value.to_string()
+        };
+        *plain = Some(
+            raw.rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(raw.as_str())
+                .to_string(),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -317,6 +404,25 @@ mod tests {
         assert!(is_file_link("https://example.com/a/report.pdf"));
         assert!(is_file_link("https://example.com/pic.JPG?raw=1"));
         assert!(is_file_link("https://example.com/archive.tar.gz"));
+    }
+
+    #[test]
+    fn disposition_names_are_read_and_cleaned() {
+        assert_eq!(
+            disposition_filename(r#"attachment; filename="Harry Potter 2160p H265 SDR.torrent""#),
+            Some("Harry Potter 2160p H265 SDR.torrent".into())
+        );
+        assert_eq!(
+            disposition_filename(
+                "attachment; filename*=UTF-8''%D0%A4%D1%96%D0%BB%D1%8C%D0%BC.torrent"
+            ),
+            Some("Фільм.torrent".into())
+        );
+        assert_eq!(
+            disposition_filename(r#"attachment; filename="..\\evil/path.torrent""#),
+            Some("path.torrent".into())
+        );
+        assert_eq!(disposition_filename("attachment"), None);
     }
 
     #[test]
