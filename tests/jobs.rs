@@ -1369,3 +1369,95 @@ fn back_restores_scroll_after_opening_a_link_inside_the_article() {
     assert_eq!(d.frame().pixels(), before.as_slice());
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn known_search_engines_offer_duckduckgo_and_forward_the_query() {
+    let _one = ONE.lock().unwrap();
+    let h = home("ddg-search-offer");
+    let log = h.join("requests.txt");
+    let curl = h.join("fake-search-curl");
+    let script = format!(
+        r#"#!/bin/sh
+out=''
+last=''
+prev=''
+for a in "$@"; do
+  if [ "$prev" = '-o' ]; then out="$a"; fi
+  prev="$a"
+  last="$a"
+done
+printf '%s\n' "$last" >> '{log}'
+cat > "$out" <<'EOF'
+<!doctype html><html><head><title>DuckDuckGo Results</title></head><body><article><h1>DuckDuckGo Results</h1><p>Results from the HTML endpoint.</p></article></body></html>
+EOF
+printf '200\ttext/html; charset=utf-8\t%s\n' "$last"
+exit 0
+"#,
+        log = log.display()
+    );
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.frame();
+    d.keys("enter");
+    d.keys("type google.com/search?q=cardputerzero");
+    d.keys("enter");
+    assert_eq!(d.dialog().map(|x| x.0), Some("Use DuckDuckGo?"));
+    assert!(!log.exists(), "the engine request waits for the answer");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "DuckDuckGo Results");
+    let requests = fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        requests.lines().collect::<Vec<_>>(),
+        vec!["https://html.duckduckgo.com/html/?q=cardputerzero"]
+    );
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn declining_duckduckgo_uses_the_original_search_engine() {
+    let _one = ONE.lock().unwrap();
+    let h = home("search-decline");
+    let log = h.join("requests.txt");
+    let curl = h.join("fake-search-decline-curl");
+    let script = format!(
+        r#"#!/bin/sh
+out=''
+last=''
+prev=''
+for a in "$@"; do
+  if [ "$prev" = '-o' ]; then out="$a"; fi
+  prev="$a"
+  last="$a"
+done
+printf '%s\n' "$last" >> '{log}'
+cat > "$out" <<'EOF'
+<!doctype html><html><head><title>Original Engine</title></head><body><article><h1>Original Engine</h1><p>Original engine response.</p></article></body></html>
+EOF
+printf '200\ttext/html; charset=utf-8\t%s\n' "$last"
+exit 0
+"#,
+        log = log.display()
+    );
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.frame();
+    d.keys("enter");
+    d.keys("type bing.com/search?q=cardputerzero");
+    d.keys("enter");
+    assert_eq!(d.dialog().map(|x| x.0), Some("Use DuckDuckGo?"));
+    d.keys("esc");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Original Engine");
+    let requests = fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        requests.lines().collect::<Vec<_>>(),
+        vec!["https://bing.com/search?q=cardputerzero"]
+    );
+    let _ = fs::remove_dir_all(&h);
+}

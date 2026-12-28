@@ -1,7 +1,7 @@
 //! Web Reader's one page: address, article, links and downloads.
 
 use crate::cache::DiskCache;
-use crate::forms::{Form, Kind as FieldKind, Method, extract_forms};
+use crate::forms::{Form, Kind as FieldKind, Method, encode as encode_form, extract_forms};
 use crate::google_news;
 use crate::html::{html_to_markdown, readable_or_fallback, visible_page_markdown};
 use crate::images::{ImageRef, decode_image, extract_images};
@@ -80,6 +80,7 @@ const ASK_CLEAR_HISTORY: u32 = 3;
 const ASK_DELETE_DOWNLOAD: u32 = 4;
 const ASK_FIND: u32 = 5;
 const ASK_CLEAR_CACHE: u32 = 6;
+const ASK_SEARCH: u32 = 7;
 
 const CMD_ADDRESS: u32 = 10;
 const CMD_DOWNLOADS: u32 = 11;
@@ -209,6 +210,14 @@ struct NavJob {
     mode: NavMode,
 }
 
+struct PendingSearch {
+    original_url: String,
+    ddg_url: String,
+    push_old: bool,
+    reload: bool,
+    post: Option<String>,
+}
+
 struct PageMeta {
     final_url: String,
     ctype: String,
@@ -260,6 +269,7 @@ pub struct WebReader {
     layout: RefCell<Option<(i32, Layout)>>,
     link_rects: RefCell<Vec<(Rect, LinkTarget)>>,
     article_focus_link: Option<LinkTarget>,
+    pending_search: Option<PendingSearch>,
     find_query: String,
     find_matches: Vec<usize>,
     find_pos: usize,
@@ -336,6 +346,7 @@ impl WebReader {
             layout: RefCell::new(None),
             link_rects: RefCell::new(Vec::new()),
             article_focus_link: None,
+            pending_search: None,
             find_query: String::new(),
             find_matches: Vec::new(),
             find_pos: 0,
@@ -1939,6 +1950,42 @@ impl WebReader {
             cx.toast("Still loading the page");
             return;
         }
+        if let Some(prompt) = search_prompt(&url, post.as_deref()) {
+            let line = match &prompt.query {
+                Some(query) if !query.trim().is_empty() => format!(
+                    "{} may not work here. Search “{}” with DuckDuckGo HTML?",
+                    prompt.engine,
+                    short_query(query)
+                ),
+                _ => format!(
+                    "{} may not work here. Open DuckDuckGo HTML instead?",
+                    prompt.engine
+                ),
+            };
+            self.pending_search = Some(PendingSearch {
+                original_url: url,
+                ddg_url: prompt.ddg_url,
+                push_old,
+                reload,
+                post,
+            });
+            cx.ask(
+                ASK_SEARCH,
+                Dialog::confirm("Use DuckDuckGo?", &line).yes("search"),
+            );
+            return;
+        }
+        self.start_request(url, push_old, reload, post, cx);
+    }
+
+    fn start_request(
+        &mut self,
+        url: String,
+        push_old: bool,
+        reload: bool,
+        post: Option<String>,
+        cx: &mut Cx,
+    ) {
         if let Some(a) = self.article.as_mut() {
             a.scroll = self.scroll.get();
         }
@@ -3498,6 +3545,21 @@ impl Page for WebReader {
                     }
                 }
             }
+            ASK_SEARCH => {
+                if let Some(p) = self.pending_search.take() {
+                    let url = if matches!(answer, Answer::Yes(_)) {
+                        p.ddg_url
+                    } else {
+                        p.original_url
+                    };
+                    let post = if matches!(answer, Answer::Yes(_)) {
+                        None
+                    } else {
+                        p.post
+                    };
+                    self.start_request(url, p.push_old, p.reload, post, cx);
+                }
+            }
             ASK_CLEAR_HISTORY => {
                 if matches!(answer, Answer::Yes(_)) {
                     self.history_log.clear();
@@ -3976,6 +4038,153 @@ fn candidate_url(raw: &str) -> Option<String> {
     normalize_input(trimmed).ok()
 }
 
+struct SearchPrompt {
+    engine: &'static str,
+    query: Option<String>,
+    ddg_url: String,
+}
+
+const DDG_HTML: &str = "https://html.duckduckgo.com/html/";
+
+fn search_prompt(url: &str, post: Option<&str>) -> Option<SearchPrompt> {
+    let h = host(url);
+    let engine = search_engine_name(&h)?;
+    let path = url_path(url);
+    if !search_page_path(engine, path) {
+        return None;
+    }
+    let keys = engine_query_keys(engine);
+    let query = url_query(url, keys).or_else(|| post.and_then(|body| form_query(body, keys)));
+    let ddg_url = match query.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+        Some(q) => format!("{DDG_HTML}?q={}", encode_form(q)),
+        None => DDG_HTML.to_string(),
+    };
+    Some(SearchPrompt {
+        engine,
+        query,
+        ddg_url,
+    })
+}
+
+fn search_engine_name(host: &str) -> Option<&'static str> {
+    let h = host.to_ascii_lowercase();
+    if h == "google.com" || h.starts_with("www.google.") || h.starts_with("google.") {
+        Some("Google")
+    } else if h == "bing.com" || h.ends_with(".bing.com") {
+        Some("Bing")
+    } else if h == "search.brave.com" || h == "www.search.brave.com" {
+        Some("Brave Search")
+    } else if h == "startpage.com" || h.ends_with(".startpage.com") {
+        Some("Startpage")
+    } else if h == "ecosia.org" || h.ends_with(".ecosia.org") {
+        Some("Ecosia")
+    } else if h == "mojeek.com" || h.ends_with(".mojeek.com") {
+        Some("Mojeek")
+    } else if h == "yandex.com" || h.starts_with("www.yandex.") || h.starts_with("yandex.") {
+        Some("Yandex")
+    } else if h == "search.yahoo.com" {
+        Some("Yahoo")
+    } else {
+        None
+    }
+}
+
+fn search_page_path(engine: &str, path: &str) -> bool {
+    let root_or_search = path.is_empty() || path == "/" || matches!(path, "/search" | "/search/");
+    match engine {
+        "Brave Search" => matches!(path, "/search" | "/search/"),
+        "Startpage" => matches!(
+            path,
+            "/sp/search" | "/sp/search/" | "/do/search" | "/do/search/" | "/"
+        ),
+        "Ecosia" | "Mojeek" => matches!(path, "/search" | "/search/" | "/"),
+        "Yahoo" => matches!(path, "/search" | "/search/" | "/"),
+        _ => root_or_search,
+    }
+}
+
+fn engine_query_keys(engine: &str) -> &'static [&'static str] {
+    match engine {
+        "Startpage" => &["q", "query"],
+        "Yandex" => &["text", "q"],
+        "Yahoo" => &["p", "q"],
+        _ => &["q"],
+    }
+}
+
+fn url_path(url: &str) -> &str {
+    let Some(i) = url.find("://") else {
+        return "";
+    };
+    let rest = &url[i + 3..];
+    let Some(slash) = rest.find('/') else {
+        return "/";
+    };
+    let path = &rest[slash..];
+    path.split(['?', '#']).next().unwrap_or("/")
+}
+
+fn url_query(url: &str, keys: &[&str]) -> Option<String> {
+    let query = url.split_once('?')?.1.split('#').next()?;
+    query_value(query, keys)
+}
+
+fn form_query(body: &str, keys: &[&str]) -> Option<String> {
+    query_value(body, keys)
+}
+
+fn query_value(query: &str, keys: &[&str]) -> Option<String> {
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if keys.contains(&key) {
+            let value = decode_query(value);
+            if !value.trim().is_empty() {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
+fn decode_query(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0usize;
+    while i < b.len() {
+        match b[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < b.len() => {
+                let hi = (b[i + 1] as char).to_digit(16);
+                let lo = (b[i + 2] as char).to_digit(16);
+                if let (Some(hi), Some(lo)) = (hi, lo) {
+                    out.push((hi * 16 + lo) as u8);
+                    i += 3;
+                } else {
+                    out.push(b[i]);
+                    i += 1;
+                }
+            }
+            byte => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn short_query(query: &str) -> String {
+    let clean = query.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.chars().count() > 48 {
+        format!("{}...", clean.chars().take(45).collect::<String>())
+    } else {
+        clean
+    }
+}
+
 fn clean_title_text(s: &str) -> Option<String> {
     let t = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if t.is_empty() { None } else { Some(t) }
@@ -4235,6 +4444,81 @@ mod tests {
         fs::write(&file, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n").unwrap();
         assert_eq!(content_length(&file), 0);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn known_search_engines_offer_duckduckgo_html() {
+        let cases = [
+            (
+                "https://www.google.com/search?q=rust+lang&hl=uk",
+                "Google",
+                "rust lang",
+                "https://html.duckduckgo.com/html/?q=rust+lang",
+            ),
+            (
+                "https://google.co.uk/search?q=rust%20lang",
+                "Google",
+                "rust lang",
+                "https://html.duckduckgo.com/html/?q=rust+lang",
+            ),
+            (
+                "https://www.bing.com/search?q=cardputerzero",
+                "Bing",
+                "cardputerzero",
+                "https://html.duckduckgo.com/html/?q=cardputerzero",
+            ),
+            (
+                "https://search.brave.com/search?q=rust",
+                "Brave Search",
+                "rust",
+                "https://html.duckduckgo.com/html/?q=rust",
+            ),
+            (
+                "https://www.startpage.com/sp/search?query=rust",
+                "Startpage",
+                "rust",
+                "https://html.duckduckgo.com/html/?q=rust",
+            ),
+            (
+                "https://www.ecosia.org/search?q=rust",
+                "Ecosia",
+                "rust",
+                "https://html.duckduckgo.com/html/?q=rust",
+            ),
+            (
+                "https://www.mojeek.com/search?q=rust",
+                "Mojeek",
+                "rust",
+                "https://html.duckduckgo.com/html/?q=rust",
+            ),
+            (
+                "https://yandex.com/search/?text=rust",
+                "Yandex",
+                "rust",
+                "https://html.duckduckgo.com/html/?q=rust",
+            ),
+            (
+                "https://search.yahoo.com/search?p=rust",
+                "Yahoo",
+                "rust",
+                "https://html.duckduckgo.com/html/?q=rust",
+            ),
+        ];
+        for (url, engine, query, ddg) in cases {
+            let p = search_prompt(url, None).unwrap_or_else(|| panic!("no prompt for {url}"));
+            assert_eq!(p.engine, engine);
+            assert_eq!(p.query.as_deref(), Some(query));
+            assert_eq!(p.ddg_url, ddg);
+        }
+        let p = search_prompt("https://www.google.com/search", Some("q=hello+world"))
+            .expect("post search form");
+        assert_eq!(p.query.as_deref(), Some("hello world"));
+        assert_eq!(p.ddg_url, "https://html.duckduckgo.com/html/?q=hello+world");
+        let p = search_prompt("https://www.google.com/", None).expect("search home");
+        assert_eq!(p.ddg_url, "https://html.duckduckgo.com/html/");
+        assert!(search_prompt("https://news.google.com/read/CBMi", None).is_none());
+        assert!(search_prompt("https://html.duckduckgo.com/html/?q=rust", None).is_none());
+        assert!(search_prompt("https://example.com/search?q=rust", None).is_none());
     }
 
     #[test]

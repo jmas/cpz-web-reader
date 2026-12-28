@@ -82,9 +82,12 @@ you fill and submit simple HTML forms.
   steps with `n` and `p`; `Ctrl+Shift+f` clears it.
 - Google News article links answer with a script-only shell; the app
   resolves them through Google News's own decoding endpoint and opens the
-  publisher's page. Google Search needs JavaScript and answers with a
-  script-only shell; the app says so and suggests Bing or DuckDuckGo
-  instead of showing an empty page. Cloudflare's browser check also needs
+  publisher's page. Opening Google, Bing, Brave Search, Startpage, Ecosia,
+  Mojeek, Yandex or Yahoo, or submitting their search form, first asks
+  whether to search DuckDuckGo HTML instead. On yes the query is forwarded
+  to `https://html.duckduckgo.com/html/?q=...`; on no the original URL
+  opens. Google Search still needs JavaScript, so it shows the existing
+  explanation when declined. Cloudflare's browser check also needs
   JavaScript, and the app says that instead of a bare 403.
 - Images decode PNG, JPEG and WebP, including WebP alpha; an animated WebP
   shows its first frame. WebP images up to 16 million pixels are accepted.
