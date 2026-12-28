@@ -594,15 +594,17 @@ fn deletes_a_download_after_holding_to_confirm() {
 }
 
 #[test]
-fn caches_pages_and_images_and_reload_fetches_again() {
+fn fetches_online_pages_and_falls_back_to_cache_only_offline() {
     let _one = ONE.lock().unwrap();
     let h = home("cache");
     let log = h.join("calls.txt");
+    let offline = h.join("offline");
     let icon = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("icon.png");
     let curl = h.join("fake-cache-curl");
     let script = format!(
-        "#!/bin/sh\nout=''\nlast=''\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = '-o' ]; then out=\"$a\"; fi\n  prev=\"$a\"\n  last=\"$a\"\ndone\nprintf '%s\\n' \"$last\" >> '{log}'\ncase \"$last\" in\n  *pic.png) cp '{icon}' \"$out\" ;;\n  *) cat > \"$out\" <<'EOF'\n<!doctype html><html><head><title>Cached Page</title></head><body><article><h1>Cached Page</h1><p>Enough text for the article reader to keep this cached page.</p><img src=\"https://example.com/pic.png\" alt=\"Pic\"></article></body></html>\nEOF\n  printf '200\\ttext/html; charset=utf-8\\thttps://example.com/cached\\n' ;;\nesac\nexit 0\n",
+        "#!/bin/sh\nout=''\nlast=''\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = '-o' ]; then out=\"$a\"; fi\n  prev=\"$a\"\n  last=\"$a\"\ndone\nprintf '%s\\n' \"$last\" >> '{log}'\nif [ -f '{offline}' ] && [ \"$last\" = 'https://example.com/cached' ]; then\n  exit 7\nfi\ncase \"$last\" in\n  *pic.png) cp '{icon}' \"$out\" ;;\n  *) cat > \"$out\" <<'EOF'\n<!doctype html><html><head><title>Cached Page</title></head><body><article><h1>Cached Page</h1><p>Enough text for the article reader to keep this cached page.</p><img src=\"https://example.com/pic.png\" alt=\"Pic\"></article></body></html>\nEOF\n  printf '200\\ttext/html; charset=utf-8\\thttps://example.com/cached\\n' ;;\nesac\nexit 0\n",
         log = log.display(),
+        offline = offline.display(),
         icon = icon.display()
     );
     fs::write(&curl, script).unwrap();
@@ -623,23 +625,16 @@ fn caches_pages_and_images_and_reload_fetches_again() {
             .collect()
     };
     assert_eq!(calls(), ["https://example.com/cached"]);
-    // Opening the same address again is served from the disk cache.
+    // Online, opening the same address fetches fresh instead of using cache.
     d.keys("b");
     d.keys("enter");
     d.keys("type example.com/cached");
     d.keys("enter");
-    d.frame();
-    assert_eq!(d.title(), "Cached Page");
-    assert_eq!(d.toast(), Some("Opened from cache"));
-    assert_eq!(d.status().as_deref(), Some("CACHED"));
-    assert_eq!(calls(), ["https://example.com/cached"]);
-    // Reload bypasses the cache and refreshes it.
-    d.keys("r");
     d.jobs(3000);
     d.frame();
     assert_eq!(d.title(), "Cached Page");
     assert_eq!(calls().len(), 2);
-    // The image is fetched once, then served from the cache too.
+    // The image is served from its own cache once fetched.
     d.keys("i");
     d.frame();
     d.keys("enter");
@@ -656,10 +651,36 @@ fn caches_pages_and_images_and_reload_fetches_again() {
     d.frame();
     assert_eq!(d.title(), "Pic");
     assert_eq!(calls().len(), 3);
-    assert_eq!(calls().iter().filter(|c| c.ends_with("pic.png")).count(), 1);
+    // Offline, the cached page opens with an explanation.
+    fs::write(&offline, b"1").unwrap();
+    d.keys("b");
+    d.keys("enter");
+    d.keys("type example.com/cached");
+    d.keys("enter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Cached Page");
+    assert_eq!(d.toast(), Some("Offline. Opened from cache"));
+    assert_eq!(d.status().as_deref(), Some("CACHED"));
+    assert_eq!(calls().len(), 4);
+    // Reload offline still falls back to the cache.
+    d.keys("r");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Cached Page");
+    assert_eq!(d.toast(), Some("Offline. Opened from cache"));
+    assert_eq!(calls().len(), 5);
+    // Back online, Reload fetches fresh and clears the cached marker.
+    fs::remove_file(&offline).unwrap();
+    d.keys("r");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Cached Page");
+    assert_ne!(d.status().as_deref(), Some("CACHED"));
+    assert_eq!(calls().len(), 6);
     let cache_dir = h.join(".cache/cpz-web-reader/cache");
     assert!(fs::read_dir(&cache_dir).unwrap().next().is_some());
-    // Clear the cache from the menu and check the next open fetches again.
+    // Clearing the cache removes the offline copy.
     d.keys("ctrl+shift+c");
     d.frame();
     assert_eq!(d.dialog().map(|x| x.0), Some("Clear cache?"));
@@ -674,7 +695,7 @@ fn caches_pages_and_images_and_reload_fetches_again() {
     d.jobs(3000);
     d.frame();
     assert_eq!(d.title(), "Cached Page");
-    assert_eq!(calls().len(), 4);
+    assert_eq!(calls().len(), 7);
     let _ = fs::remove_dir_all(&h);
 }
 
@@ -1520,6 +1541,40 @@ fn failed_image_offers_to_save_the_file_to_downloads() {
     d.frame();
     assert_eq!(d.title(), "Downloads");
     assert_eq!(fs::read(h.join("Downloads/anim.gif")).unwrap(), b"GIF89a");
+    assert!(d.lint().is_empty(), "{:?}", d.lint());
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn shift_tab_moves_focus_backwards_through_links() {
+    let _one = ONE.lock().unwrap();
+    let h = home("tab-back");
+    let page = h.join("links.md");
+    fs::write(
+        &page,
+        "# Links\n\n[A](https://example.com/a) [B](https://example.com/b) [C](https://example.com/c)\n",
+    )
+    .unwrap();
+    let curl = h.join("fake-tab-back-curl");
+    let script = "#!/bin/sh\nout=''\nlast=''\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = '-o' ]; then shift; out=\"$1\"; fi\n  last=\"$1\"\n  shift\ndone\ncase \"$last\" in\n  */a) title='Page A';;\n  */b) title='Page B';;\n  *) title='Page C';;\nesac\ncat > \"$out\" <<EOF\n<!doctype html><html><head><title>$title</title></head><body><article><h1>$title</h1><p>Enough readable text for the article extractor to keep this page in the test.</p></article></body></html>\nEOF\nprintf '200\\ttext/html; charset=utf-8\\t%s\\n' \"$last\"\nexit 0\n";
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = Driver::new(WebReader::with_home(h.clone()).with_curl(curl.to_string_lossy()));
+    d.open(&[page.as_path()]);
+    d.frame();
+    // With no focus, Shift+Tab starts at the last link on screen.
+    d.keys("shift+tab\nenter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Page C");
+    d.keys("z");
+    d.frame();
+    assert_eq!(d.title(), "Links");
+    // Tab to B, then Shift+Tab back to A instead of moving towards C.
+    d.keys("tab\ntab\nshift+tab\nenter");
+    d.jobs(3000);
+    d.frame();
+    assert_eq!(d.title(), "Page A");
     assert!(d.lint().is_empty(), "{:?}", d.lint());
     let _ = fs::remove_dir_all(&h);
 }

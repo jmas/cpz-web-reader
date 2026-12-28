@@ -38,8 +38,8 @@ you fill and submit simple HTML forms.
   Start. Clearing history clears the session Back and Forward stack too.
   Esc cancels a page load, and an error screen retries with `r`.
 - Links in the article can be clicked, or focused with Tab and opened with
-  Enter; the focused link is drawn inverted so the current link is clear.
-  Esc clears the focus. Listing cards keep their links: images open
+  Enter; Shift+Tab moves the focus backwards. The focused link is drawn
+  inverted so the current link is clear. Esc clears the focus. Listing cards keep their links: images open
   in the viewer with the Link button pointing at their wrapping link, and
   titles dropped by Readability are restored as links. Tab starts at the first item on the current
   screen, or after the current scroll when none are visible, and does the
@@ -100,9 +100,11 @@ you fill and submit simple HTML forms.
   the file to Downloads.
 - Fetched pages and decoded images are kept in a fixed 32 MiB disk cache at
   `~/.cache/cpz-web-reader/cache`. Least recently used entries are evicted
-  first. Reopening uses the cache and marks the page `CACHED`; Reload
-  bypasses it and refreshes the entry. `Clear cache` (`Ctrl+Shift+c`) shows
-  the size and asks first.
+  first. Pages always try the web first while the network works; a cached
+  page opens only when the network request fails offline, with a toast and
+  the `CACHED` marker. HTTP errors never show stale cache. Reload fetches
+  fresh and refreshes the entry. `Clear cache` (`Ctrl+Shift+c`) shows the
+  size and asks first.
 - Lists show counts in the top bar (`Links (12)`, `Images (5)`) and keep the
   selected row when returning to the list.
 
@@ -115,7 +117,7 @@ you fill and submit simple HTML forms.
 | Up, Down | Scroll the article; move in lists |
 | Fn+L, Fn+M | A screen up or down |
 | Fn+K, Fn+N | Top or bottom of the article |
-| Tab, Enter | Focus the next article link, image or video placeholder, then open it |
+| Tab, Shift+Tab, Enter | Focus the next or previous article link or media object, then open it |
 | Ctrl+F, n, p, Ctrl+Shift+F | Find in page, next match, previous match, clear find |
 | Ctrl+O, Ctrl+Shift+C | Open Downloads folder in Files; clear cache |
 | Esc | Cancel a load, clear link focus, back to the article or previous page, or the start screen |

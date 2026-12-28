@@ -123,6 +123,7 @@ const CMD_OPEN_FOCUSED_LINK: u32 = 53;
 const CMD_COPY_TEXT: u32 = 54;
 const CMD_LANGUAGE: u32 = 55;
 const CMD_CONTENT: u32 = 56;
+const CMD_PREV_LINK: u32 = 57;
 
 /// Zoom steps relative to the fitted size.
 const ZOOMS: [f32; 8] = [1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0];
@@ -754,7 +755,7 @@ impl WebReader {
         self.enter_view(View::Links);
     }
 
-    fn focus_next_link(&mut self) {
+    fn focus_link(&mut self, dir: isize) {
         self.ensure_layout();
         let (target, line) = {
             let cache = self.layout.borrow();
@@ -775,13 +776,21 @@ impl WebReader {
                 Some(cur) => targets
                     .iter()
                     .position(|(_, t)| *t == cur)
-                    .map(|i| (i + 1) % targets.len())
+                    .map(|i| {
+                        let n = targets.len() as isize;
+                        (i as isize + dir).rem_euclid(n) as usize
+                    })
                     .unwrap_or(0),
-                None => targets
+                None if dir >= 0 => targets
                     .iter()
                     .position(|(l, _)| *l >= first && *l < end)
                     .or_else(|| targets.iter().position(|(l, _)| *l >= first))
                     .unwrap_or(0),
+                None => targets
+                    .iter()
+                    .rposition(|(l, _)| *l >= first && *l < end)
+                    .or_else(|| targets.iter().rposition(|(l, _)| *l <= first))
+                    .unwrap_or(targets.len() - 1),
             };
             (targets[idx].1, targets[idx].0)
         };
@@ -2021,29 +2030,6 @@ impl WebReader {
         if let Some(a) = self.article.as_mut() {
             a.scroll = self.scroll.get();
         }
-        if post.is_none()
-            && !reload
-            && let Some((final_url, ctype, bytes)) = self.cache.get_page(&url)
-        {
-            self.address = url.clone();
-            self.save_address(cx);
-            self.present_page(
-                PageMeta {
-                    final_url,
-                    ctype,
-                    push_old,
-                    reload: false,
-                    cache_key: None,
-                    cached: true,
-                },
-                &bytes,
-                cx,
-            );
-            if matches!(self.view, View::Article) {
-                cx.toast("Opened from cache");
-            }
-            return;
-        }
         let work = self.work_dir();
         if let Err(e) = fs::create_dir_all(&work) {
             cx.toast_tone(
@@ -2361,6 +2347,29 @@ impl WebReader {
                 .is_some_and(|(s, _, _)| (200..300).contains(s));
         if !ok {
             let _ = fs::remove_file(&j.temp);
+            if j.mode == NavMode::Page
+                && j.cacheable
+                && network_error(code)
+                && let Some((final_url, ctype, bytes)) = self.cache.get_page(&j.url)
+            {
+                self.address = j.url.clone();
+                self.present_page(
+                    PageMeta {
+                        final_url,
+                        ctype,
+                        push_old: j.push_old,
+                        reload: j.reload,
+                        cache_key: None,
+                        cached: true,
+                    },
+                    &bytes,
+                    cx,
+                );
+                if matches!(self.view, View::Article) {
+                    cx.toast("Offline. Opened from cache");
+                }
+                return;
+            }
             let status = meta.as_ref().map(|(s, _, _)| *s);
             let why = if cloudflare && code == Some(0) && matches!(status, Some(403) | Some(503)) {
                 "This site is behind a Cloudflare browser check. It needs JavaScript.".to_string()
@@ -3403,6 +3412,11 @@ impl Page for WebReader {
                     .enabled(!self.find_query.is_empty()),
             );
             c.add(
+                Command::action(CMD_PREV_LINK, "Previous link")
+                    .keys("Shift+Tab")
+                    .enabled(self.article_links() > 0),
+            );
+            c.add(
                 Command::action(CMD_NEXT_LINK, "Next link")
                     .keys("tab")
                     .enabled(self.article_links() > 0),
@@ -3502,7 +3516,8 @@ impl Page for WebReader {
             CMD_CLEAR_CACHE => self.clear_cache_dialog(cx),
             CMD_OPEN_FOLDER => self.open_downloads_folder(cx),
             CMD_CANCEL_DOWNLOAD => self.cancel_download(cx),
-            CMD_NEXT_LINK => self.focus_next_link(),
+            CMD_PREV_LINK => self.focus_link(-1),
+            CMD_NEXT_LINK => self.focus_link(1),
             CMD_OPEN_FOCUSED_LINK => self.open_focused_link(cx),
             CMD_OPTION => {
                 if let Step::Nth(n) = _step
@@ -3665,7 +3680,7 @@ impl Page for WebReader {
                 }
                 Key::Up => self.scroll_by(-(SCROLL_LINES as isize)),
                 Key::Down => self.scroll_by(SCROLL_LINES as isize),
-                Key::Tab => self.focus_next_link(),
+                Key::Tab => self.focus_link(1),
                 Key::Enter => self.open_focused_link(cx),
                 Key::Other(codes::PAGEUP) => self.scroll_by(-(self.page_lines() as isize)),
                 Key::Other(codes::PAGEDOWN) => self.scroll_by(self.page_lines() as isize),
@@ -4315,6 +4330,12 @@ fn cloudflare_challenge(temp: &Path, headers: &Path) -> bool {
     head.contains("just a moment...") || head.contains("challenges.cloudflare.com")
 }
 
+/// Curl exit codes that mean the network could not carry the request, rather
+/// than the server answering with an error page.
+fn network_error(code: Option<i32>) -> bool {
+    matches!(code, Some(5 | 6 | 7 | 28 | 35 | 52 | 55 | 56))
+}
+
 fn curl_error(lines: &[String], code: Option<i32>, status: Option<u32>) -> String {
     if let Some(s) = status
         && s >= 400
@@ -4509,6 +4530,16 @@ mod tests {
         fs::write(&file, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n").unwrap();
         assert_eq!(content_length(&file), 0);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn offline_cache_falls_back_only_for_network_errors() {
+        assert!(network_error(Some(6)));
+        assert!(network_error(Some(7)));
+        assert!(network_error(Some(28)));
+        assert!(!network_error(Some(0)));
+        assert!(!network_error(Some(60)));
+        assert!(!network_error(None));
     }
 
     #[test]
