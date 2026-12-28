@@ -9,6 +9,7 @@ use gh0st_app::gfx::{Canvas, Color, Image, Rect};
 
 const INLINE_ICON: i32 = IconSize::Tiny as i32;
 const INLINE_ICON_GAP: i32 = 3;
+const INLINE_IMAGE_SIZE: i32 = 16;
 const INLINE_CHIP_PAD: i32 = 4;
 const INLINE_CHIP_GAP: i32 = 4;
 
@@ -77,6 +78,7 @@ struct MediaItem {
     kind: MediaKind,
     label: String,
     target: LinkTarget,
+    inline_image: bool,
 }
 
 enum Item {
@@ -364,6 +366,7 @@ fn words(spans: &[Inline], t: &Theme, mode: Mode, base_color: Option<Color>) -> 
                     kind,
                     label: sp.text.trim().to_string(),
                     target,
+                    inline_image: sp.style.media_inline_image,
                 }));
             }
             continue;
@@ -425,12 +428,10 @@ fn run_width(run: &Run) -> i32 {
     if run.chip {
         return INLINE_CHIP_PAD * 2 + INLINE_ICON + INLINE_CHIP_GAP + run.font.measure(&run.text);
     }
-    let icon_w = if run.icon.is_some() {
-        INLINE_ICON + INLINE_ICON_GAP
-    } else {
-        0
-    };
-    icon_w + run.font.measure(&run.text)
+    if run.icon.is_some() && !run.chip {
+        return INLINE_IMAGE_SIZE + run.font.measure(&run.text);
+    }
+    run.font.measure(&run.text)
 }
 
 fn media_label(media: &MediaItem) -> String {
@@ -444,6 +445,30 @@ fn media_label(media: &MediaItem) -> String {
 fn media_chip_width(media: &MediaItem, t: &Theme) -> i32 {
     let label = media_label(media);
     INLINE_CHIP_PAD * 2 + INLINE_ICON + INLINE_CHIP_GAP + t.f.small.measure(&label)
+}
+
+fn media_run(media: &MediaItem, t: &Theme, x: i32) -> Run {
+    if media.inline_image {
+        Run {
+            x,
+            text: String::new(),
+            font: t.f.body,
+            color: t.c.accent,
+            target: Some(media.target),
+            icon: Some("file-image"),
+            chip: false,
+        }
+    } else {
+        Run {
+            x,
+            text: media_label(media),
+            font: t.f.small,
+            color: t.c.fg,
+            target: Some(media.target),
+            icon: Some(media_icon(media.kind)),
+            chip: true,
+        }
+    }
 }
 
 fn media_cards(media: &MediaItem, t: &Theme, left: i32, right: i32) -> Vec<Line> {
@@ -613,7 +638,11 @@ fn flow(
         let word = match item {
             Item::Text(word) => word,
             Item::Media(media) => {
-                let chip_w = media_chip_width(&media, t);
+                let chip_w = if media.inline_image {
+                    INLINE_IMAGE_SIZE
+                } else {
+                    media_chip_width(&media, t)
+                };
                 let here_fits = if has_word {
                     x + space_w + chip_w <= right
                 } else {
@@ -632,15 +661,7 @@ fn flow(
                         });
                         x += space_w;
                     }
-                    runs.push(Run {
-                        x,
-                        text: media_label(&media),
-                        font: t.f.small,
-                        color: t.c.fg,
-                        target: Some(media.target),
-                        icon: Some(media_icon(media.kind)),
-                        chip: true,
-                    });
+                    runs.push(media_run(&media, t, x));
                     x += chip_w;
                     has_word = true;
                     continue;
@@ -663,15 +684,7 @@ fn flow(
                     }
                     is_first = false;
                     start_line(&mut runs, &mut x, &mut has_word, &mut is_first);
-                    runs.push(Run {
-                        x,
-                        text: media_label(&media),
-                        font: t.f.small,
-                        color: t.c.fg,
-                        target: Some(media.target),
-                        icon: Some(media_icon(media.kind)),
-                        chip: true,
-                    });
+                    runs.push(media_run(&media, t, x));
                     x += chip_w;
                     has_word = true;
                     continue;
@@ -1050,6 +1063,30 @@ pub fn draw(
                     let sx = x + run.x;
                     let w = run_width(run);
                     let focused = run.target.is_some() && run.target == focus;
+                    if run.icon.is_some() && !run.chip {
+                        let top = y + (line.h - INLINE_IMAGE_SIZE).max(0) / 2;
+                        if focused {
+                            c.fill(
+                                Rect::new(sx, top, INLINE_IMAGE_SIZE, INLINE_IMAGE_SIZE),
+                                t.c.accent,
+                            );
+                        }
+                        if let Some(img) = inline_image(run.target, inline_images) {
+                            let px = sx + (INLINE_IMAGE_SIZE - img.w).max(0) / 2;
+                            let py = top + (INLINE_IMAGE_SIZE - img.h).max(0) / 2;
+                            c.image(px, py, img);
+                        } else {
+                            draw_icon(
+                                c,
+                                run.icon.unwrap_or("file-image"),
+                                IconSize::Tiny,
+                                sx + (INLINE_IMAGE_SIZE - INLINE_ICON) / 2,
+                                y + (line.h - INLINE_ICON) / 2,
+                                if focused { t.c.bg } else { t.c.accent },
+                            );
+                        }
+                        continue;
+                    }
                     if run.chip {
                         let frame = Rect::new(sx, y + 1, w.max(1), (line.h - 2).max(1));
                         let fill = if focused { t.c.accent } else { t.c.surface };
@@ -1280,15 +1317,22 @@ mod tests {
     fn inline_ico_images_replace_the_device_icon_in_chips() {
         let t = Theme::default();
         let doc = parse_markdown(
-            "![Site icon](https://example.com/icon.ico)",
+            "Before ![Site icon](https://example.com/icon.ico) after",
             Some("https://example.com/"),
         );
         let lay = layout(&doc, &t, 200);
-        let chip = lay.lines[0]
-            .runs
+        let runs: Vec<&Run> = lay.lines.iter().flat_map(|l| l.runs.iter()).collect();
+        let icon = runs
             .iter()
-            .find(|r| r.chip)
-            .expect("media chip");
+            .find(|r| r.target == Some(LinkTarget::Media(0)))
+            .expect("inline image run");
+        assert!(!icon.chip, "ICO is not a framed chip");
+        assert!(icon.icon.is_some());
+        assert!(icon.text.is_empty(), "no alt text for ICO");
+        let text: String = runs.iter().map(|r| r.text.as_str()).collect();
+        assert!(text.contains("Before"), "{text}");
+        assert!(text.contains("after"), "{text}");
+        assert!(!text.contains("Site icon"), "{text}");
         let img = Image {
             w: 2,
             h: 2,
@@ -1310,7 +1354,7 @@ mod tests {
             None,
             &[Some(img)],
         );
-        let px = chip.x + INLINE_CHIP_PAD + (INLINE_ICON + INLINE_CHIP_GAP - 2) / 2;
+        let px = icon.x + (INLINE_IMAGE_SIZE - 2) / 2;
         let py = (lay.lines[0].h - 2) / 2;
         assert_eq!(canvas.get(px, py), gh0st_app::gfx::color::rgb(255, 0, 0));
     }

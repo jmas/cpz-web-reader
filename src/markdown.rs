@@ -35,6 +35,7 @@ pub struct Style {
     pub link: Option<usize>,
     pub media: Option<usize>,
     pub media_kind: Option<MediaKind>,
+    pub media_inline_image: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -553,6 +554,7 @@ fn parse_styled(
                     if let Some(url) = resolved {
                         push_span(&mut out, &text, &base_style);
                         text.clear();
+                        let inline_icon = is_ico_url(&url);
                         let id = media.len();
                         media.push(Media {
                             kind: MediaKind::Image,
@@ -563,7 +565,12 @@ fn parse_styled(
                         let mut style = base_style.clone();
                         style.media = Some(id);
                         style.media_kind = Some(MediaKind::Image);
-                        push_span(&mut out, &label, &style);
+                        style.media_inline_image = inline_icon;
+                        if inline_icon {
+                            push_span(&mut out, "", &style);
+                        } else {
+                            push_span(&mut out, &label, &style);
+                        }
                     } else if !label.is_empty() {
                         text.push_str(&label);
                     }
@@ -813,6 +820,11 @@ fn clean_label(label: &str) -> String {
     }
     let out = decode_basic(&out);
     out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn is_ico_url(url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    path.to_ascii_lowercase().ends_with(".ico")
 }
 
 fn decode_basic(s: &str) -> String {
