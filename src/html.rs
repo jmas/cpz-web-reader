@@ -1071,10 +1071,8 @@ impl Render<'_> {
                 if tag == "th" {
                     has_th = true;
                 }
-                if tag == "td" || tag == "th" {
-                    if self.has_table_block_desc(cell) {
-                        return false;
-                    }
+                if (tag == "td" || tag == "th") && self.has_table_block_desc(cell) {
+                    return false;
                 }
             }
         }
